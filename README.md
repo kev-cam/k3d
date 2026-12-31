@@ -11,7 +11,8 @@ First target: old talks shot with two or more cameras plus HD stills from an SLR
 | Stage | State |
 |---|---|
 | 1. Audio sync (offset and clock drift) | working on synthetic recordings; not yet run on real footage |
-| 2. Read clips and manual alignment from `.kdenlive` sessions | planned |
+| 2. Read clips and manual alignment from `.kdenlive` sessions | working on Kdenlive 22-24 sample projects and synthetic old ones |
+| 2b. Group sessions by room | planned |
 | 3. Audio rebuild from all microphones | planned |
 | 4. Camera solve from video and stills | planned |
 | 5. Static scene as Gaussian splats | planned |
@@ -44,6 +45,28 @@ Limits:
 Test (synthetic, takes about two minutes):
 
     python3 tests/test_evsync.py
+
+## kdsession.py
+
+Needs only Python 3. Read-only: never changes projects or media.
+
+    python3 kdsession.py ~/Videos --media /mnt/archive -o sessions.json
+
+Lists each project's sources, which are missing or moved, and how recordings
+used at the same time were lined up by hand (`t_ref = t_cam + offset`).
+
+Test: `python3 tests/test_kdsession.py`
+
+## Shared rooms
+
+Many talks were filmed in the same rooms, so the room is modelled once from all of them:
+
+- **Room layer:** walls, ceiling, fixed fittings. Fitted from every session in that room.
+- **Session layer:** chairs, lectern position, lighting, exposure. Fitted per event.
+- **Moving layer:** people. Fitted per event, frame by frame.
+
+Each session is registered to the room before it adds to it, and anything that
+disagrees with the room goes to the session layer instead of blurring the room.
 
 ## Audio plan
 
