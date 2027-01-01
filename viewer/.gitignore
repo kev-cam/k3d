@@ -1,0 +1,7 @@
+# third-party code fetched by get_vendor.sh
+/vendor/
+# certificates and keys never belong here (serve.py keeps them outside the repository)
+*.pem
+*.key
+*.crt
+__pycache__/

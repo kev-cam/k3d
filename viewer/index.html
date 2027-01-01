@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>k3d viewer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="k3d.css">
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="The room, seen from the chosen seat"></canvas>
+
+<div id="top" class="bar" hidden>
+  <span id="title"></span>
+  <label>Seat <select id="seat"></select></label>
+  <span id="seatnote" class="dim"></span>
+  <span class="grow"></span>
+  <button id="about-btn" type="button">What am I seeing?</button>
+  <button id="help-btn" type="button">Keys</button>
+  <button id="vr" type="button" disabled>VR not available</button>
+</div>
+
+<div id="caption" aria-live="polite"></div>
+<div id="toast" role="status" hidden></div>
+
+<div id="bottom" class="bar" hidden>
+  <button id="play" type="button">Play</button>
+  <span id="time">0:00 / 0:00</span>
+  <input id="seek" type="range" min="0" max="10000" value="0" step="1" aria-label="Position in the event">
+  <button id="cc" type="button">Captions</button>
+  <button id="marks" type="button">Unseen: fade</button>
+  <label title="How much of the room model is drawn. Lower is faster.">Room
+    <input id="thin" type="range" min="2" max="100" value="100" step="1"></label>
+  <span id="thinval" class="dim"></span>
+  <label id="xrscale-label" hidden title="Size of the picture drawn for the headset. Smaller is faster and less sharp. Used the next time VR is entered.">VR picture
+    <select id="xrscale">
+      <option value="1">full size</option>
+      <option value="0.85">85%</option>
+      <option value="0.7">70%</option>
+      <option value="0.55">55%</option>
+    </select></label>
+  <label>Sound<input id="vol" type="range" min="0" max="100" value="100" step="1"></label>
+</div>
+
+<div id="about" class="card side" hidden>
+  <h2>What am I seeing?</h2>
+  <ul id="about-list"></ul>
+  <button id="about-close" type="button">Close</button>
+</div>
+
+<div id="help" class="card side" hidden>
+  <h2>Keys and mouse</h2>
+  <table>
+    <tr><td>Drag</td><td>look around</td></tr>
+    <tr><td>Wheel</td><td>zoom</td></tr>
+    <tr><td>W A S D, R F</td><td>move your head (forward, left, back, right, up, down)</td></tr>
+    <tr><td>Home</td><td>back to the middle of the seat, looking ahead</td></tr>
+    <tr><td>Space</td><td>play or pause</td></tr>
+    <tr><td>← →</td><td>back or forward 5 seconds (with Shift: 30)</td></tr>
+    <tr><td>1 … 9</td><td>choose a seat; T shows the other seats in the room</td></tr>
+    <tr><td>C</td><td>captions on or off</td></tr>
+    <tr><td>M</td><td>parts the cameras hardly saw: fade, mark, hide, as they are</td></tr>
+    <tr><td>[ ]</td><td>draw less or more of the room</td></tr>
+    <tr><td>L</td><td>labels in the room on or off</td></tr>
+    <tr><td>V</td><td>enter VR (when a headset is there)</td></tr>
+  </table>
+  <h2>In the headset</h2>
+  <table>
+    <tr><td>Trigger or pinch</td><td>at nothing: show or hide the controls; at a button or another seat: choose it</td></tr>
+    <tr><td>Thumbstick left, right</td><td>back or forward 10 seconds</td></tr>
+    <tr><td>A or X</td><td>play or pause</td></tr>
+    <tr><td>B or Y, or grip</td><td>show or hide the controls</td></tr>
+    <tr><td>Thumbstick press</td><td>sit here: line the seat up with where you are now</td></tr>
+  </table>
+  <button id="help-close" type="button">Close</button>
+</div>
+
+<div id="start" class="overlay">
+  <div class="card">
+    <h1 id="start-title">k3d viewer</h1>
+    <p id="start-status">Loading…</p>
+    <progress id="progress" max="1" value="0"></progress>
+    <div id="scenes"></div>
+    <ul id="start-notes"></ul>
+    <button id="start-btn" type="button" hidden>Take a seat</button>
+  </div>
+</div>
+
+<pre id="stats" hidden></pre>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
