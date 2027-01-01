@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k3d_export - take back out of a Blender scene what was decided in it.
 
   blender -b -P blender/k3d_export.py -- --blend SCENE.blend --list

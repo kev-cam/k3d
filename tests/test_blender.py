@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test blender/k3d_scene.py and blender/k3d_render.py with made-up inputs.
 
 A small room is generated as Gaussian splats, with coloured balls at known places, a wall display

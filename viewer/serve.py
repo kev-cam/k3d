@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Serve the k3d viewer page and event data to browsers on the local network.
 
     python3 viewer/serve.py FOLDER [FOLDER ...] [--port 8443]

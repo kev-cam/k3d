@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k3d_compare - for each real camera in a scene, put Blender's picture beside the real frame.
 
   python3 blender/k3d_compare.py --blend SCENE.blend --event EVENT.json -o OUTDIR

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # k3d_blender.sh TOOL ARGS...    run one of the tools in this folder inside Blender, with no display.
 #
 #   k3d_blender.sh scene  --event EVENT.json --solve DIR --room ROOM.ply -o SCENE.blend

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test evmix.py on made-up recordings. No real footage. Takes two to three minutes.
 
 A speech-like source (noise shaped like speech, switched on and off in phrases and syllables,

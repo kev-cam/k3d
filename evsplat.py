@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evsplat.py: the static room as Gaussian splats, trained from solved cameras.
 
 The room is what stays the same in every picture. People and the display are

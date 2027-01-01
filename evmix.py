@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evmix - one clear speech track from every microphone of an event, with the stems kept.
 
   evmix.py EVENT.json -o OUTDIR [options]

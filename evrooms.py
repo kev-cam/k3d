@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Group recorded events by the room they were held in, from the pictures alone.
 
     python3 evrooms.py run ROOT --data DIR -o rooms.json     # the four steps below, in order

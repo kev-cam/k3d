@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Make a small made-up scene, to try the viewer without any recordings.
 
     python3 viewer/make_demo.py OUT_FOLDER [--seconds 12]

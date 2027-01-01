@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Read a scene file and turn it into what the viewer works with.
 //
 // The file gives everything in room coordinates (see viewer/README.md). Here it is

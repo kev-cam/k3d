@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k3d_scene - build a Blender scene of a rebuilt event.
 
   blender -b -P blender/k3d_scene.py -- --event EVENT.json --solve SOLVE_DIR --room ROOM

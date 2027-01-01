@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evsync - put several recordings of one event on a single clock, using their audio.
 
   evsync.py event FILE_OR_FOLDER... -o event.json    whole event, no reference named

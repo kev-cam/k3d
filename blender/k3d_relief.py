@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k3d_relief - a real picture on its own depth, for a camera move that stays near the real camera.
 
   python3 blender/k3d_relief.py --picture P.png --inverse-depth D.npy --cameras cameras.json --view ID

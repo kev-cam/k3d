@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Shared by k3d_scene.py, k3d_render.py and k3d_export.py. Runs inside Blender's own Python.
 
 Conventions used everywhere in this folder

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The room as Gaussian splats: readers for the two file formats, and the drawing.
 //
 // Formats:

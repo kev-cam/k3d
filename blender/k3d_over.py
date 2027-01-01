@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k3d_over - a camera move with the room drawn by the splat renderer and everything else by Blender.
 
   python3 blender/k3d_over.py --blend SCENE.blend --shot NAME --room MODEL.npz|ROOM.ply -o OUT.mp4

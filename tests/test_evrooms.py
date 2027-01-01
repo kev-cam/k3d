@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test evrooms.py on made-up rooms. No real footage.
 
 Four box rooms are drawn by ray casting: faintly mottled walls with posters at fixed places and a

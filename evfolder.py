@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evfolder - describe an event from its folder of recordings alone (no editing project needed).
 
   evfolder.py FOLDER [FOLDER ...] [--root DIR] [-o FILE | --outdir DIR] [--cache DIR] [--verify] [--stills]

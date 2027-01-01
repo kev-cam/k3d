@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Time and everything that follows it: the recorded person layers (video),
 // the wall displays (slides), the placed sound, and captions.
 //

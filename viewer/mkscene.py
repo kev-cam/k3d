@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Put the results of the other tools together as one scene for the viewer.
 
     python3 viewer/mkscene.py -o OUTDIR --title "Talk" [--cameras cameras.json [--timeline SYNC.json]]

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evslides - work out which slide is showing at each moment of a talk.
 
   evslides.py track VIDEO [VIDEO ...] --deck DIR -o REC.json        a camera that sees the display

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evstills - which stills (and loose clips) belong to which event, and when each was taken.
 
   evstills.py index TREE [TREE ...] --index INDEX.jsonl [--part FOLDER ...] [--exclude GLOB ...]

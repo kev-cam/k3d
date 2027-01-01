@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // k3d viewer: a seat in a recorded room, on a headset (WebXR) or an ordinary screen.
 // Everything shown comes from one scene file; see viewer/README.md.
 

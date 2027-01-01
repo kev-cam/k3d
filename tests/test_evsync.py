@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic talks with known offsets, drifts and delays; flashes and slide changes check the pictures.
 
   test_evsync.py          all parts, side by side

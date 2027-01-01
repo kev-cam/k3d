@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test evstills.py on made-up stills and a made-up video. Takes under a minute.
 
 The scene: one recording of 100 seconds whose clock reads 19:00:00 at its first frame,

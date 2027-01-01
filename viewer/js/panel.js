@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Controls inside the headset: a flat panel drawn on a canvas, pointed at with a
 // controller or a pinching hand. Also the caption strip and small text labels.
 // (On an ordinary screen the page's own buttons are used instead.)

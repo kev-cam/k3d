@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """kdsession - inventory old Kdenlive projects and recover their manual camera alignment.
 
   kdsession.py DIR_OR_FILE [...] [--media DIR ...] [-o sessions.json]

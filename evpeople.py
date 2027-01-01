@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evpeople - people in event recordings: masks, tracks, and a cut-out layer of the speaker.
 
 People were filmed from two or three viewpoints only, so they are not rebuilt in 3D. This tool

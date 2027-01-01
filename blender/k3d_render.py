@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """k3d_render - render a shot of a scene made by k3d_scene.py, from a new camera path or an existing camera.
 
   blender -b -P blender/k3d_render.py -- --blend SCENE.blend --path SHOT.json -o OUT

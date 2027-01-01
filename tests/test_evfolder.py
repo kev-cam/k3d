@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """A made-up event folder with the kinds of file real recorders leave behind, then evfolder.py is run on it.
 
   python3 tests/test_evfolder.py      needs ffmpeg and ffprobe; the camcorder checks also need exiftool

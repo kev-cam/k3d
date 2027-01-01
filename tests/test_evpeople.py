@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test evpeople.py on synthetic moving shapes, with a stand-in detector that finds them by colour.
 
 Covers what the tool itself does: mask widening and carried things, masks for a folder and for a

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test the viewer with a made-up scene in a headless browser.
 
     python3 tests/test_viewer.py [--shots FOLDER] [--keep] [--browser PATH] [--no-vr]

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Known alignments in the old (single timeline, frame numbers) and new (sequences, timecode) layouts,
 and sources found again by size and hash after being moved or renamed."""
 import hashlib, json, os, subprocess, sys, tempfile

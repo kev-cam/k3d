@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test evdirect.py on a made-up event: three cameras with a counter burned into every frame,
 a display whose slide changes at known moments, planted camera moves, speech-like sound with
 known pauses, and a beep with a flash in the picture every ten seconds.

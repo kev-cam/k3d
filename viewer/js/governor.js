@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // What to leave out when frames come too slowly. It never adds anything: the visitor does that.
 //
 // Two things cost time in a room of splats: how many there are, and how many pixels they cover.

@@ -164,3 +164,16 @@ track, and transcripts before and after are compared to flag differences.
 - Prefer captured pixels and sound over invented ones.
 - Mark what was invented (confidence mask for video, separate track for audio).
 - No footage, stills or session files in this repository.
+
+## Licence
+
+Copyright (C) 2026-2027 the k3d authors.
+
+k3d is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option)
+any later version. It comes without any warranty. The full text is in [LICENSE](LICENSE). Blender, whose
+Python interface `blender/` uses, is under the GPL too.
+
+What you make with these tools (videos, scenes, sound, captions) is yours and is not covered by it.
+
+Third-party software and learned models are fetched or installed separately, not stored here, and keep their own licences.

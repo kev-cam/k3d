@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Fetch the third-party code the viewer needs into viewer/vendor/.
 #
 #   sh viewer/get_vendor.sh          # what the page needs

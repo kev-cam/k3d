@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test evcam.py on a synthetic room: known points seen by tripod cameras that pan and zoom.
 
 Needs numpy and scipy only (no footage, no GPU, no OpenCV). Prints PASS/FAIL lines.

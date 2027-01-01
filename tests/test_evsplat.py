@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test of evsplat.py on a small made-up room of known splats.
 
 The room (floor, three walls, a pillar) is built from splats whose positions and

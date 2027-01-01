@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evdirect - choose the shots for a recorded talk and render the finished video, with no hand editing.
 
   evdirect.py style  DIR_OR_PROJECT [...] -o style.json      measure how finished Kdenlive projects were cut

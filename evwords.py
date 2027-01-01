@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evwords - speech to text on this machine, with word times on the event clock.
 
   evwords.py transcribe AUDIO -o words.json [--hints FILE] [--offset S --rate R | --event EVENT.json]

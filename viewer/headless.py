@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Drive the viewer in a headless Chromium: for the test, and to take pictures of a scene.
 
     python3 viewer/headless.py SCENE_FOLDER [MORE_FOLDERS ...] -o OUT_FOLDER [--times 10 600] [--seats a b | --seats all]

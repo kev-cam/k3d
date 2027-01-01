@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Worker: orders the splats far to near from the eye, so they can be blended.
 //
 // Distance from the eye is used, not depth along the view direction: the order

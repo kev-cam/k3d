@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Test evslides.py on a made-up talk.
 
 Six pages are drawn (one is the page before it with a line added), and shown in the order

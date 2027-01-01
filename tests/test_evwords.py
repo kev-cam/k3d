@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Known sentences spoken by a synthetic voice: are the words right, and their times?
 Also: compare finds a planted difference and ignores case and punctuation; pauses are measured in
 the sound; captions keep every word. The speech checks are skipped, saying why, when the recogniser,

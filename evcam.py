@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """evcam.py: where each camera stood, where it looked and how far it was zoomed,
 and a sparse 3D model of the room, from tripod recordings of one or more events.
 
