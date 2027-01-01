@@ -4,15 +4,18 @@
   kdsession.py DIR_OR_FILE [...] [--media DIR ...] [-o sessions.json]
 
 Read-only: projects and media are never changed. For each project it lists the
-source files, whether they still exist, and how any two recordings used at the
-same time were lined up, as   t_ref = t_cam + offset   (seconds, same sign as evsync).
+source files, where they are now, and how any two recordings used at the same
+time were lined up, as   t_ref = t_cam + offset   (seconds, same sign as evsync).
 
---media DIR   also look here, by file name, for sources that have moved.
+--media DIR   also look here for sources that have moved. A file counts as found
+              only if its size and Kdenlive hash match what the project recorded,
+              whatever it is called now. Clips with nothing recorded are matched
+              by name and reported as "same name only".
 Needs only Python 3.
 """
-import argparse, json, os, re, sys
+import argparse, hashlib, json, os, re, sys
 import xml.etree.ElementTree as ET
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 IMAGE = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".bmp", ".webp"}
 AUDIO = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".mka", ".opus", ".wma"}
@@ -20,6 +23,8 @@ VIDEO = {".mp4", ".mov", ".mkv", ".avi", ".mts", ".m2ts", ".mpg", ".mpeg", ".mxf
          ".wmv", ".ts", ".vob", ".mod", ".tod", ".m4v", ".3gp", ".ogv", ".flv", ".m2t"}
 
 MIN_OVERLAP = 5.0      # seconds two recordings must run together to count as aligned
+DRIVE = re.compile(r"^[A-Za-z]:[\\/]")          # a Windows path: absolute, wherever we run
+STATES = ("present", "moved", "changed", "unreadable", "same name only", "missing")
 
 
 def props(el):
@@ -63,12 +68,28 @@ def source_of(p, root):
         res = raw
     if os.path.splitext(res)[1].lower() not in IMAGE | AUDIO | VIDEO:
         return None
+    if DRIVE.match(res):
+        return os.path.normpath(res.replace("\\", "/")), speed
     return os.path.normpath(res if os.path.isabs(res) else os.path.join(root, res)), speed
 
 
 def kind(path):
     e = os.path.splitext(path)[1].lower()
     return "still" if e in IMAGE else "audio" if e in AUDIO else "video"
+
+
+def at_once(segs, k):
+    """Most recordings of one kind running at the same moment on a timeline."""
+    best = 0
+    for lst in segs.values():
+        live = Counter()
+        # ends sort before starts, so clips that only touch are not counted together
+        for _, d, f in sorted((t, d, f) for s, e, _, f in lst if kind(f) == k for t, d in ((s, 1), (e, -1))):
+            live[f] += d
+            if not live[f]:
+                del live[f]
+            best = max(best, len(live))
+    return best
 
 
 def read(path):
@@ -78,18 +99,21 @@ def read(path):
         raise ValueError("no MLT data")
     here = os.path.dirname(os.path.abspath(path))
     root = mlt.get("root") or here
-    if not os.path.isdir(root):                     # project folder was moved
-        root = here
+    if not os.path.isdir(root):                     # project folder was moved; backups sit one level down
+        root = os.path.dirname(here) if os.path.basename(here) == ".backup" else here
     prof = mlt.find("profile")
     fps = 25.0
     if prof is not None:
         fps = float(prof.get("frame_rate_num", 25)) / float(prof.get("frame_rate_den", 1))
 
-    src = {}
+    src, ident = {}, {}
     for el in [*mlt.iter("producer"), *mlt.iter("chain")]:
-        s = source_of(props(el), root)
+        pr = props(el)
+        s = source_of(pr, root)
         if s:
             src[el.get("id")] = s
+            if pr.get("kdenlive:file_size", "").isdigit():     # what Kdenlive saw when the clip was added
+                ident[s[0]] = (int(pr["kdenlive:file_size"]), pr.get("kdenlive:file_hash") or None)
 
     # which timeline (sequence) does each playlist belong to?
     playlists = {p.get("id"): p for p in mlt.iter("playlist")}
@@ -158,13 +182,78 @@ def read(path):
                       "overlap_s": round(total, 2), "agreement": round(near / total, 3)})
     pairs.sort(key=lambda p: -p["overlap_s"])
 
-    files = sorted({s[0] for s in src.values()})
     used = {s[3] for lst in segs.values() for s in lst}
+    sources = []
+    for f in sorted({s[0] for s in src.values()}):
+        s = {"file": f, "kind": kind(f), "on_timeline": f in used}
+        if f in ident:
+            s["size"], s["hash"] = ident[f]
+        sources.append(s)
     ver = next((p.text for p in mlt.iter("property")
                 if p.get("name") == "kdenlive:docproperties.kdenliveversion"), None)
     return {"project": os.path.abspath(path), "fps": round(fps, 4), "kdenlive": ver,
-            "sources": [{"file": f, "kind": kind(f), "on_timeline": f in used} for f in files],
-            "alignment": pairs, "speed_changed": sorted(speeded)}
+            "backup": "/.backup/" in os.path.abspath(path) or bool(re.search(r"_backup\d+\.kdenlive$", path)),
+            "at_once": {"video": at_once(segs, "video"), "audio": at_once(segs, "audio")},
+            "sources": sources, "alignment": pairs, "speed_changed": sorted(speeded)}
+
+
+def event_of(project, root):
+    """The folder an event's projects live in, below the scanned one: <organization>[/<sub org>]/<event date>.
+    Kdenlive's own backup folders are not part of it."""
+    parts = []
+    for x in os.path.relpath(os.path.dirname(os.path.abspath(project)), os.path.abspath(root)).split(os.sep):
+        if x.startswith(".") or x.lower() == "kdenlive":
+            break
+        parts.append(x)
+    return "/".join(parts) or os.path.basename(os.path.abspath(root))
+
+
+def khash(path, memo={}):
+    """Kdenlive's clip hash: MD5 of the file, or of its first and last megabyte when over 2 MB."""
+    if path not in memo:
+        try:
+            n = os.path.getsize(path)
+            with open(path, "rb") as f:
+                if n > 2000000:
+                    d = f.read(1000000)
+                    f.seek(n - 1000000)
+                    d += f.read()
+                else:
+                    d = f.read()
+            memo[path] = hashlib.md5(d).hexdigest()
+        except OSError:
+            memo[path] = None
+    return memo[path]
+
+
+def locate(s, byname, bysize):
+    """Where is this source now? Sets exists (at the recorded path), state (one of STATES),
+    and now (the file with the recorded size and hash) or candidates (same name, unchecked)."""
+    f, size, h = s["file"], s.get("size"), s.get("hash")
+    s["exists"] = os.path.isfile(f)
+    if size is None:                                # nothing recorded to check against
+        if s["exists"]:
+            s["state"] = "present"
+        elif byname.get(os.path.basename(f)):
+            s["state"], s["candidates"] = "same name only", byname[os.path.basename(f)]
+        else:
+            s["state"] = "missing"
+        return
+    if s["exists"] and os.path.getsize(f) == size:
+        if not h or khash(f) == h:
+            s["state"], s["now"] = "present", f
+            return
+        if khash(f) is None:                        # there and the right size, but we may not open it
+            s["state"] = "unreadable"
+            return
+    hits = sorted(p for p in bysize.get(size, []) if not h or khash(p) == h)
+    if hits:
+        # several copies: take the one whose folders look most like the recorded ones
+        s["state"], s["now"] = "moved", max(hits, key=lambda p: len(os.path.commonprefix([p[::-1], f[::-1]])))
+        if len(hits) > 1:
+            s["copies"] = hits
+    else:
+        s["state"] = "changed" if s["exists"] else "missing"
 
 
 def main():
@@ -174,50 +263,84 @@ def main():
     ap.add_argument("-o", "--output", default="sessions.json")
     a = ap.parse_args()
 
-    found = []
+    found = {}                                      # project -> the folder it was found under
     for p in a.paths:
         if os.path.isfile(p):
-            found.append(p)
+            found.setdefault(p, os.path.dirname(os.path.abspath(p)))
         elif os.path.isdir(p):
             for d, _, fs in os.walk(p):
-                found += [os.path.join(d, f) for f in fs if f.endswith(".kdenlive")]
+                for f in fs:
+                    if f.endswith(".kdenlive"):
+                        found.setdefault(os.path.join(d, f), p)
         else:
             sys.exit(f"kdsession: no such path: {p}")
-    index = defaultdict(list)
+    byname, bysize = defaultdict(list), defaultdict(list)
     for m in a.media:
         for d, _, fs in os.walk(m):
             for f in fs:
-                index[f].append(os.path.join(d, f))
+                p = os.path.join(d, f)
+                byname[f].append(p)
+                try:
+                    bysize[os.path.getsize(p)].append(p)
+                except OSError:
+                    pass
 
     out, failed = [], 0
-    for p in sorted(set(found)):
+    for p in sorted(found):
         try:
             s = read(p)
         except (ET.ParseError, ValueError, OSError) as e:
             print(f"\n{p}\n  cannot read: {e}")
             failed += 1
             continue
+        s["event"] = event_of(p, found[p])
         for f in s["sources"]:
-            f["exists"] = os.path.isfile(f["file"])
-            if not f["exists"] and index.get(os.path.basename(f["file"])):
-                f["candidates"] = index[os.path.basename(f["file"])]
+            locate(f, byname, bysize)
         out.append(s)
         n = lambda k: sum(x["kind"] == k for x in s["sources"])
-        gone = [x for x in s["sources"] if not x["exists"]]
-        moved = sum("candidates" in x for x in gone)
+        c = Counter(x["state"] for x in s["sources"])
         print(f"\n{p}\n  {n('video')} video, {n('audio')} audio, {n('still')} stills; "
-              f"{len(s['sources']) - len(gone)} present, {moved} moved, {len(gone) - moved} missing")
+              + ", ".join(f"{c[k]} {k}" for k in STATES if c[k] or k in ("present", "missing")))
         for q in s["alignment"][:6]:
             print(f"  {os.path.basename(q['cam'])} -> {os.path.basename(q['ref'])}: {q['offset']:+.3f} s "
                   f"({q['overlap_s']:.0f} s together, {q['agreement']:.0%} consistent)")
-    # footage used by several projects
-    where = defaultdict(set)
+    # footage used by several projects: the same file even where projects recorded different paths
+    key = lambda f: (f["size"], f["hash"]) if f.get("hash") else f.get("now") or f["file"]
+    where, name = defaultdict(set), {}
     for s in out:
         for f in s["sources"]:
-            where[f["file"]].add(s["project"])
-    shared = {f: sorted(v) for f, v in where.items() if len(v) > 1}
+            where[key(f)].add(s["project"])
+            name[key(f)] = f.get("now") or name.get(key(f)) or f["file"]
+    shared = {name[k]: sorted(v) for k, v in where.items() if len(v) > 1}
+
+    # one line per event: what was recorded, and how much of it is still here
+    events = []
+    for e in sorted({s["event"] for s in out}):
+        ps = [s for s in out if s["event"] == e]
+        alias = {f["file"]: key(f) for s in ps for f in s["sources"] if f.get("hash")}
+        files = {}
+        for s in ps:
+            for f in s["sources"]:
+                k = alias.get(f["file"], key(f))
+                if k not in files or f["state"] in ("present", "moved"):
+                    files[k] = f
+        got = lambda still: [sum(f["state"] in ("present", "moved") for f in files.values() if (f["kind"] == "still") == still),
+                             sum((f["kind"] == "still") == still for f in files.values())]
+        events.append({"event": e, "projects": [s["project"] for s in ps if not s["backup"]],
+                       "backups": sum(s["backup"] for s in ps),
+                       "video_at_once": max(s["at_once"]["video"] for s in ps),
+                       "audio_at_once": max(s["at_once"]["audio"] for s in ps),
+                       "recordings_found": got(False), "stills_found": got(True)})
+    print(f"\n{'event':<30}{'projects':>9}{'video':>7}{'audio':>7}{'recordings':>12}{'stills':>9}")
+    for v in events:
+        n = str(len(v["projects"])) + (f"+{v['backups']}" if v["backups"] else "")
+        print(f"{v['event']:<30}{n:>9}{v['video_at_once']:>7}{v['audio_at_once']:>7}"
+              f"{'{}/{}'.format(*v['recordings_found']):>12}{'{}/{}'.format(*v['stills_found']):>9}")
+    print("projects: +backups. video, audio: most running at once. recordings, stills: found/used.")
+
     with open(a.output, "w") as f:
-        json.dump({"version": 1, "model": "t_ref = t_cam + offset", "projects": out, "shared_sources": shared}, f, indent=2)
+        json.dump({"version": 2, "model": "t_ref = t_cam + offset", "events": events, "projects": out,
+                   "shared_sources": shared}, f, indent=2)
     multi = sum(bool(s["alignment"]) for s in out)
     print(f"\n{len(out)} projects read, {failed} unreadable, {multi} with aligned recordings, "
           f"{len(shared)} files shared between projects\nwrote {a.output}")
