@@ -283,7 +283,6 @@ The scripts never touch the GPU unless `--device gpu` (or `auto`) is given (`k3d
 Where several jobs share one GPU, start such a render through the machine's GPU queue:
 `k3d-gpu blender/k3d_blender.sh render ... --device gpu`.
 
-## Licence note
+## Licence
 
-Blender is GPL-2.0-or-later. It is used as a separate program. The scripts in this folder use
-Blender's Python API and are kept apart from the rest of the project: nothing else imports them.
+GPL version 3 or later, like the rest of the project (see `LICENSE`). Blender itself is under the GPL too.
