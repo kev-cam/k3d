@@ -812,7 +812,9 @@ def test_gpu(tmp):
     err = {k: np.abs(seen_as[k] / seen_as["a"] - np.array(GAINS[k])).max() for k in "bc"}
     err_diag = {k: np.abs(diag[k] / diag["a"] - np.array(GAINS[k])).max() for k in "bc"}
     mean_A = np.mean([np.array(v["A"]) for v in model["meta"]["appearance"]["images"].values()], axis=0)
-    check(err["b"] < 0.05 and err["c"] < 0.05 and max(err_diag.values()) < 0.12 and np.abs(mean_A - np.eye(3)).max() < 1e-3,
+    # Training on a GPU does not repeat exactly, even with one seed: seven runs gave 0.004 to 0.024 (b) and
+    # 0.015 to 0.052 (c). Without any correction it would be 0.38 and 0.22.
+    check(err["b"] < 0.08 and err["c"] < 0.08 and max(err_diag.values()) < 0.12 and np.abs(mean_A - np.eye(3)).max() < 1e-3,
           "per-group colour corrections recovered, average held at no change",
           "largest error in gain ratio on the room's colours %.3f (b), %.3f (c); on the plain gains alone %.3f, %.3f"
           % (err["b"], err["c"], err_diag["b"], err_diag["c"]))
@@ -865,11 +867,13 @@ def test_gpu(tmp):
     region = lambda q, x0, x1, z0, z1: (np.abs(q[:, 1] - BACK_Y) < 0.1) & (q[:, 0] > x0) & (q[:, 0] < x1) & (q[:, 2] > z0) & (q[:, 2] < z1)
     known_behind, known_open = np.median(sup[region(P, 2.7, 3.3, 0.3, 1.7)]), np.median(sup[region(P, 0.8, 2.0, 0.5, 2.2)])
     # The per-splat medians are printed but not judged: a trained wall is several faint layers, and
-    # the ones at the back, which hardly show, count fewer positions than the one known layer.
-    check(ts.min() >= 1 and diffs.mean() < 0.7 and (diffs <= 1).mean() > 0.85 and behind.sum() > 5 and open_wall.sum() > 20,
+    # the ones at the back, which hardly show, count fewer positions than the one known layer. Nor is their
+    # number behind the pillar judged: 2 to 21 in seven runs.
+    middle = lambda q: "%g" % np.median(q) if len(q) else "none there"
+    check(ts.min() >= 1 and diffs.mean() < 0.7 and (diffs <= 1).mean() > 0.85 and open_wall.sum() > 20,
           "support of the trained room agrees with the known room, pixel by pixel, from new viewpoints",
-          "mean difference %.2f positions, within one for %.1f%% of pixels; per-splat median behind the pillar %g (known room %g), on open wall %g (known %g)"
-          % (diffs.mean(), 100 * (diffs <= 1).mean(), np.median(ts[behind]), known_behind, np.median(ts[open_wall]), known_open))
+          "mean difference %.2f positions, within one for %.1f%% of pixels; per-splat median behind the pillar %s (%d splats; known room %g), on open wall %s (%d; known %g)"
+          % (diffs.mean(), 100 * (diffs <= 1).mean(), middle(ts[behind]), behind.sum(), known_behind, middle(ts[open_wall]), open_wall.sum(), known_open))
 
     # training in turns: stopped twice, carried on from the checkpoint, as good as in one go
     small = [v for v in views if by_name[v["name"]]["group"] in ("a", "b")]
