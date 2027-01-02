@@ -5,6 +5,8 @@ splats. People and the display are masked out and never train it. Every picture 
 with different exposure, and evenings months apart, still describe one room. Each splat carries a count of the distinct
 camera places that saw it, and a trust from 0 to 1, so a viewer can fade what is a guess.
 
+- A 16-bit TIFF beside a picture (`b.tif` for `b.jpg` or `b.view.jpg`) is used in its place, so the solve can work on a
+  brightened view and the room is trained on everything the raw file holds.
 - `evsplat.py depths` (optional) estimates distances from each single picture with a small learned model that runs on this
   machine, and fits them to the solved points. `train --depths` starts from them. It helps where the room was filmed from
   one corner only: there the pictures alone cannot tell how far away things are. Such places keep their low count.

@@ -386,6 +386,47 @@ def test_plain(tmp):
           % (err.mean(), shifted.mean(), 100 * keep.mean()))
 
 
+def test_sixteen_bits(tmp):
+    """A dark wall with steps that 8 bits cannot hold, beside a bright display, as a 16-bit TIFF next to an 8-bit view."""
+    try:
+        import cv2
+        from PIL import Image
+    except ImportError as e:
+        print("SKIP  16-bit pictures: %s" % e)
+        return
+    d = os.path.join(tmp, "deep")
+    os.makedirs(d)
+    w, h = 320, 200
+    deep = np.zeros((h, w, 3), np.uint16)
+    deep[:, :160] = np.array([60000, 50000, 40000])                # red, green, blue differ, so a swap would show
+    for k in range(8):
+        deep[:, 160 + 20 * k:180 + 20 * k] = 900 + 30 * k + np.array([0, 300, 600])
+    cv2.imwrite(os.path.join(d, "a.tif"), deep[:, :, ::-1])
+    view8 = np.minimum(deep // 257 * 3, 255).astype(np.uint8)      # the brightened view that the solve works on
+    Image.fromarray(view8).save(os.path.join(d, "a.view.png"))
+    Image.fromarray(view8).save(os.path.join(d, "b.png"))
+    cv2.imwrite(os.path.join(d, "c.tif"), deep[:, :300, ::-1])     # not the same framing: must not be used
+    Image.fromarray(view8).save(os.path.join(d, "c.png"))
+
+    def load(name, width=None, dist=None):
+        v = {"name": name, "K_cam": np.array([[300.0, 0, 160], [0, 300.0, 100], [0, 0, 1]]), "cam_w": w, "cam_h": h,
+             "kind": "opencv" if dist else "pinhole", "dist": dist or [0, 0, 0, 0]}
+        assert evsplat._load_view(v, d, None, width, "white", 0)
+        return v
+    a, b, c = load("a.view.png"), load("b.png"), load("c.png")
+    check(a["image"].dtype == np.uint16 and np.array_equal(a["image"], deep), "the 16-bit file beside a picture is used, every value as it is in the file")
+    check(b["image"].dtype == np.uint8 and np.array_equal(b["image"], view8) and np.array_equal(c["image"], view8) and "deep_unused" in c,
+          "without one, or when it shows another framing, the picture itself is used")
+    half, bent = load("a.view.png", width=160), load("a.view.png", dist=[0.05, 0, 0, 0])
+    steps = [int(np.median(x[40:60, int((170 + 20 * k) * x.shape[1] / w), 0])) for x in (half["image"],) for k in range(8)]
+    check(half["image"].shape == (100, 160, 3) and abs(half["K"][0, 0] - 150) < 1e-6 and steps == [900 + 30 * k for k in range(8)]
+          and len({s // 257 for s in steps}) <= 2, "made smaller, it keeps steps in the dark that 8 bits lose",
+          "%s; in 8 bits %s" % (steps, sorted({s // 257 for s in steps})))
+    check(bent["image"].dtype == np.uint16 and len(np.unique(bent["image"][100, 200:300, 0])) >= 5, "it keeps them when the lens distortion is removed")
+    check(evsplat._bytes(deep).dtype == np.uint8 and np.array_equal(evsplat._bytes(np.array([0, 257, 65535], np.uint16)), [0, 1, 255]),
+          "where 8 bits are needed they are rounded from the 16")
+
+
 def test_depths(tmp):
     """Estimated distances fitted to the solved points. The estimate itself (a learned model) is not
     tested here: a made-up one with a known error stands in for it."""
@@ -735,6 +776,9 @@ def test_gpu(tmp):
         for folder, arr, name in ((images, img8, c["name"]), (masks, m8, c["name"] + ".png")):
             os.makedirs(os.path.dirname(os.path.join(folder, name)), exist_ok=True)
             Image.fromarray(arr).save(os.path.join(folder, name))
+        if c["group"] == "b":                                # and this one has 16-bit files: one training, both depths
+            import cv2
+            cv2.imwrite(os.path.splitext(os.path.join(images, c["name"]))[0] + ".tif", img8[:, :, ::-1].astype(np.uint16) * 257)
     pick = rng.choice(len(gt["means"]), 1500, replace=False)
     sparse = gt["means"][pick] + rng.normal(0, 0.02, (len(pick), 3))
     write_colmap_text(os.path.join(tmp, "sparse"), cams, sparse, np.rint(gt_cols[pick] * 255).astype(int))
@@ -744,8 +788,9 @@ def test_gpu(tmp):
     views = scene["views"]
     by_name = {c["name"]: c for c in cams}
     check(len(views) == len(cams) and all(v["has_mask"] for v in views)
-          and all((v["kind"] == "opencv") == (v["group"] == "c") for v in views),
-          "scene loaded: %d pictures, every one with its mask" % len(views))
+          and all((v["kind"] == "opencv") == (v["group"] == "c") for v in views)
+          and all((v["image"].dtype == np.uint16) == (v["group"] == "b") for v in views),
+          "scene loaded: %d pictures, every one with its mask, %d with 16 bits" % (len(views), sum(v["image"].dtype == np.uint16 for v in views)))
     tviews = [v for v in views if by_name[v["name"]]["train"]]
     labels = [by_name[v["name"]]["position"] for v in tviews]
 
@@ -1027,6 +1072,7 @@ def main():
     try:
         test_plain(tmp)
         test_move_and_tidy(tmp)
+        test_sixteen_bits(tmp)
         test_depths(tmp)
         why = evsplat.gpu_problem()
         if why:

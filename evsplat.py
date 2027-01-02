@@ -23,7 +23,10 @@ guess as fact.
 MODEL is a COLMAP model folder (cameras, images, points3D as .bin or .txt).
 IMAGES is the folder the image names in the model refer to. The pictures may
 be smaller than the solve used; the lens data is scaled to fit. Lens distortion
-is removed when the pictures are loaded.
+is removed when the pictures are loaded. When a 16-bit TIFF of the same picture
+lies beside it (`b.tif` for `b.jpg` or `b.view.jpg`, as evstills.py develop
+writes them), training uses that one: the solve can work on the brightened
+8-bit view and the room still gets the full depth of the raw file.
 
 Masks (--masks DIR): for picture `a/b.jpg` the mask is `a/b.jpg.png`, `a/b.jpg`
 or `a/b.png` in DIR. White means "this is room, train on it", black means
@@ -1287,6 +1290,50 @@ def _find_mask(masks_dir, name):
     return None
 
 
+def _deep_file(path):
+    """The 16-bit TIFF that belongs to a picture, or None."""
+    stem = os.path.splitext(path)[0]
+    for s in (stem, stem[:-5] if stem.endswith(".view") else None):
+        for e in (".tif", ".tiff"):
+            if s and s + e != path and os.path.isfile(s + e):
+                return s + e
+    return None
+
+
+def _read_picture(path):
+    """A picture as (H, W, 3) RGB, uint8, or uint16 when the file holds 16 bits."""
+    from PIL import Image
+    if os.path.splitext(path)[1].lower() in (".tif", ".tiff", ".png"):      # PIL cuts 16-bit colour down to 8
+        try:
+            import cv2
+        except ImportError:
+            cv2 = None
+        im = cv2.imread(path, cv2.IMREAD_UNCHANGED) if cv2 is not None else None
+        if im is not None and im.dtype == np.uint16:
+            return np.repeat(im[:, :, None], 3, axis=2) if im.ndim == 2 else im[:, :, 2::-1]
+    return np.asarray(Image.open(path).convert("RGB"))
+
+
+def _resized(im, size):
+    """`im` at (width, height), filtered the same way for 8 and 16 bits."""
+    from PIL import Image
+    how = Image.LANCZOS if size[0] < im.shape[1] else Image.BICUBIC
+    if im.dtype == np.uint8:
+        return np.asarray(Image.fromarray(im).resize(size, how))
+    ch = [np.asarray(Image.fromarray(im[..., c].astype(np.float32)).resize(size, how)) for c in range(3)]
+    return np.clip(np.rint(np.stack(ch, axis=-1)), 0, 65535).astype(np.uint16)
+
+
+def _bytes(im):
+    """8 bits of a picture, for what cannot use more."""
+    return im if im.dtype == np.uint8 else ((im.astype(np.uint32) + 128) // 257).astype(np.uint8)
+
+
+def _unit(im):
+    """A picture tensor as 0..1, whatever its depth."""
+    return im.float() / (255.0 if im.element_size() == 1 else 65535.0)
+
+
 def _load_view(v, images_dir, masks_dir, width, mask_keep, mask_grow):
     from PIL import Image
     p = os.path.join(images_dir, v["name"])
@@ -1294,7 +1341,13 @@ def _load_view(v, images_dir, masks_dir, width, mask_keep, mask_grow):
         p = os.path.join(images_dir, os.path.basename(v["name"]))
         if not os.path.isfile(p):
             return False
-    im = np.asarray(Image.open(p).convert("RGB"))
+    im, deep = _read_picture(p), _deep_file(p)
+    if deep:
+        x = _read_picture(deep)
+        if abs(x.shape[0] * im.shape[1] / x.shape[1] - im.shape[0]) <= 1:   # the same framing, if not the same size
+            im = x
+        else:
+            v["deep_unused"] = "%s is %dx%d, the picture %dx%d" % (os.path.basename(deep), x.shape[1], x.shape[0], im.shape[1], im.shape[0])
     h0, w0 = im.shape[:2]
     K = v["K_cam"].copy()
     K[0] *= w0 / v["cam_w"]
@@ -1327,7 +1380,7 @@ def _load_view(v, images_dir, masks_dir, width, mask_keep, mask_grow):
         keep = cv2.remap(src, m1, m2, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0) > 127
     if width and width != w0:
         h1 = max(1, int(round(h0 * width / w0)))
-        im = np.asarray(Image.fromarray(im).resize((width, h1), Image.LANCZOS if width < w0 else Image.BICUBIC))
+        im = _resized(im, (width, h1))
         if keep is not None:
             keep = np.asarray(Image.fromarray(keep.astype(np.uint8) * 255).resize((width, h1), Image.NEAREST)) > 127
         K[0] *= width / w0
@@ -1335,7 +1388,7 @@ def _load_view(v, images_dir, masks_dir, width, mask_keep, mask_grow):
     if keep is not None and mask_grow > 0:
         from scipy import ndimage
         keep = ndimage.binary_erosion(keep, iterations=int(mask_grow), border_value=1)
-    v["image"], v["keep"], v["K"] = np.array(im, dtype=np.uint8, order="C"), keep, K
+    v["image"], v["keep"], v["K"] = np.array(im, order="C"), keep, K
     v["h"], v["w"] = im.shape[:2]
     return True
 
@@ -1366,6 +1419,12 @@ def load_scene(model_dir, images_dir, masks_dir=None, width=None, mask_keep="whi
     n_masks = sum(1 for v in views if v["has_mask"])
     log("%d pictures loaded in %.0f s (%d named in the model but not found), %d with a mask, %d sparse points"
         % (len(views), time.time() - t0, len(missing), n_masks, len(xyz)))
+    n_deep = sum(1 for v in views if v["image"].dtype == np.uint16)
+    if n_deep:
+        log("%d of the pictures have 16 bits a colour" % n_deep)
+    for v in views:
+        if "deep_unused" in v:
+            log("note: 16-bit file not used: " + v["deep_unused"])
     if masks_dir and n_masks < len(views):
         log("note: %d pictures have no mask file and are used whole" % (len(views) - n_masks))
     return {"views": views, "xyz": xyz, "rgb": rgb, "missing": missing}
@@ -1464,7 +1523,7 @@ def cmd_depths(a):
             notes[v["name"]] = {"points": int(inside.sum()), "used": False}
             continue
         with torch.no_grad():
-            x = proc(images=v["image"], return_tensors="pt").to(dev)
+            x = proc(images=_bytes(v["image"]), return_tensors="pt").to(dev)
             rel = net(**x).predicted_depth[None].float()
             rel = torch.nn.functional.interpolate(rel, size=(v["h"], v["w"]), mode="bilinear")[0, 0].cpu().numpy()
         got = fit_disparity(rel, np.stack([u[inside], w_[inside]], axis=1), c[ok, 2][inside])
@@ -1513,7 +1572,7 @@ def points_from_depths(views, total, rng):
         K = v["K"]
         c = np.stack([(x + 0.5 - K[0, 2]) / K[0, 0] * z, (y + 0.5 - K[1, 2]) / K[1, 1] * z, z], axis=1)
         xyz.append((c - v["t"]) @ v["R"])
-        rgb.append(v["image"][y, x])
+        rgb.append(_bytes(v["image"][y, x]))
     return (np.concatenate(xyz), np.concatenate(rgb)) if xyz else (np.zeros((0, 3)), np.zeros((0, 3), np.uint8))
 
 
@@ -1780,7 +1839,7 @@ def train_room(scene, cfg, log=print):
                 A, b = app.of(i)
                 pred = pred @ A.T + alpha * b
             pred = pred + (1.0 - alpha) * torch.rand(3, device=dev)
-            gt = v["image"].to(dev).float() / 255.0
+            gt = _unit(v["image"].to(dev))
             l1, _, ssim = image_scores(torch, pred, gt, v["keep"], win)
             loss = (1 - cfg.ssim_weight) * l1 + cfg.ssim_weight * (1 - ssim)
             if cfg.strategy == "mcmc":
@@ -1914,7 +1973,7 @@ def evaluate(torch, raw, support, hv, tv, app, cfg, near, win, scale):
         for v in hv:
             col, alpha, _ = _raster(torch, raw, v["viewmat"], v["K"], v["w"], v["h"], cfg.sh_degree, near)
             col, alpha = col[0], alpha[0]
-            gt = v["image"].to(col.device).float() / 255.0
+            gt = _unit(v["image"].to(col.device))
             A, b = app.of_group(v["group"]) if app is not None else (torch.eye(3, device=col.device), 0.0)
             pred = (col @ A.T + alpha * b).clamp(0, 1)
             _, mse, ssim = image_scores(torch, pred, gt, v["keep"], win)
