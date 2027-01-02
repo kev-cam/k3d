@@ -79,7 +79,7 @@ separate recordings from a second camera:
   video tree. Large scratch files stay on another disk.
 - Photographs: the raw file is the master, the JPEG a preview. Raw holds 14 bits per pixel against the JPEG's 8, which matters
   in a dark room with a bright display. `evstills.py develop` turns an event's raw files into 16-bit pictures with one white
-  balance; the room trainer does not take them in yet. Raw also holds the noise that the camera smooths out of its JPEG, and
+  balance; `evcam.py photos` makes them views of the solve, and the room trainer uses all 16 bits. Raw also holds the noise that the camera smooths out of its JPEG, and
   it is not removed here: many views averaged by the training are to do that without losing what is real.
 - Fit all frames together, on a grid finer than the video, simulating each camera's
   pixel size, blur and compression. Aim for alignment to about 0.1 pixel.

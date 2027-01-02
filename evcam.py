@@ -15,6 +15,7 @@ What changed during the period (people, a wall display) is marked in a mask.
 
     python3 evcam.py scan    RECS.json DIR    find the still periods of every recording
     python3 evcam.py stack   DIR              one clean image and one mask per still period
+    python3 evcam.py photos  DIR PHOTOS.json  add photographs (from evstills.py develop) as views
     python3 evcam.py match   DIR [--learned]  features and matches between the clean images
     python3 evcam.py display DIR --pages DECK optional: the wall display as a target, found by its slides
     python3 evcam.py solve   DIR              positions, directions, focal lengths, points
@@ -25,10 +26,18 @@ What changed during the period (people, a wall display) is marked in a mask.
     python3 evcam.py measure DIR --point NAME=ID:X,Y/ID:X,Y ...   sizes, to set the scale
 
 Every step skips what is already done, so recordings can be added to RECS.json later.
+`scan` looks at one picture every --step seconds. From MP4 and MOV files it reads the key frames
+only (12 times faster from a hard disk); AVCHD files have no index and are read in full.
 A camera that is never still (hand-held) gives single frames, each with its own position.
 Optional: DIR/ignore/<id>.png, white where something in the clean image <id> is to be
 ignored (people who sat still, from a person detector). `solve` drops the features there
 and `export` blacks those places out in its masks.
+
+Photographs: `photos` takes what `evstills.py develop` wrote. Each photograph is a view of its own,
+from its own place. The focal length that the camera wrote down is good to a few percent, and the
+solve leans on it: a distant view of a flat wall fits as well from twice as far with twice the zoom.
+`export` says how far the solve ended from it. `export` also puts the 16-bit picture beside the
+8-bit one, where evsplat.py finds it. Run it before `match`, with or without recordings.
 
 RECS.json lists the recordings (a recording is a chain of camera files):
 
@@ -114,9 +123,35 @@ def grab_frame(path, t_rel, width, height):
 SCAN_W, SCAN_H = 480, 270
 
 
-def scan_segment(path, t_rel, length, step):
+def key_gap(path, seconds=12.0):
+    """Longest time between two key frames in the first seconds of a file, or None when that cannot be told."""
+    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags",
+                        "-read_intervals", "%%+%g" % seconds, "-of", "csv=p=0", path], capture_output=True, text=True)
+    keys = []
+    for line in r.stdout.splitlines():
+        t, _, flags = line.partition(",")
+        if flags.startswith("K") and t not in ("", "N/A"):
+            keys.append(float(t))
+    return max(np.diff(sorted(keys))) if len(keys) > 2 else None
+
+
+def by_keys(path, step):
+    """Whether sampling every `step` seconds can do with the key frames alone.
+
+    MP4 and MOV files have an index, so the frames between are not even read from the disk:
+    12 times faster on a hard disk. AVCHD (.MTS) has no index and is read in full.
+    """
+    if os.path.splitext(path)[1].lower() not in (".mp4", ".mov", ".m4v"):
+        return False
+    gap = key_gap(path)
+    return gap is not None and gap <= step / 2
+
+
+def scan_segment(path, t_rel, length, step, keys=False):
     """Small grey frames every `step` seconds from t_rel, as an array (n, 270, 480)."""
-    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-threads", "2", "-ss", "%.3f" % t_rel, "-t", "%.3f" % length,
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-threads", "2"] + (
+           ["-discard", "nokey", "-skip_frame", "nokey"] if keys else []) + [
+           "-ss", "%.3f" % t_rel, "-t", "%.3f" % length,
            "-i", path, "-an", "-vf", "fps=1/%g,scale=%d:%d" % (step, SCAN_W, SCAN_H),
            "-f", "rawvideo", "-pix_fmt", "gray", "-"]
     r = subprocess.run(cmd, capture_output=True)
@@ -129,7 +164,8 @@ def scan_file(path, step, workers=4):
     info = probe(path)
     nseg = max(1, min(16, int(info["duration"] // 120)))
     per = math.ceil(info["duration"] / nseg / step) * step
-    jobs = [(path, i * per, per, step) for i in range(nseg)]
+    keys = by_keys(path, step)
+    jobs = [(path, i * per, per, step, keys) for i in range(nseg)]
     with ThreadPoolExecutor(workers) as ex:
         parts = list(ex.map(lambda a: scan_segment(*a), jobs))
     times, frames = [], []
@@ -351,6 +387,89 @@ def cmd_stack(args):
 
 
 # ----------------------------------------------------------------------------
+# photos: photographs as views
+
+
+def cmd_photos(args):
+    import fnmatch
+    import re
+    cv2 = need_cv2()
+    path = os.path.join(args.dir, "periods.json")
+    data = load_json(path) if os.path.exists(path) else {"recordings": [], "periods": []}
+    for sub in ("stacks", "enh", "masks", "frames"):
+        os.makedirs(os.path.join(args.dir, sub), exist_ok=True)
+    have = {p["id"] for p in data["periods"]}
+    recs = {r["id"]: r for r in data["recordings"]}
+    safe = lambda s: re.sub(r"[^A-Za-z0-9-]+", "-", str(s)).strip("-")
+    added = 0
+    for src in args.photos:
+        folder = os.path.dirname(os.path.abspath(src))
+        for q in load_json(src)["photos"]:
+            if args.only and not any(fnmatch.fnmatch(q["name"], g) for g in args.only):
+                continue
+            if args.widest and not (q.get("focal_px") and q["focal_px"] <= args.widest * max(q["width"], q["height"])):
+                continue
+            ev = q.get("event") or ""
+            pid = "%s_photo_%s" % (safe(ev) or "event", safe(q["name"]))
+            if pid in have:
+                continue
+            img = cv2.imread(os.path.join(folder, q["view"]))
+            if img is None:
+                print("%s: cannot read %s" % (pid, q["view"]), flush=True)
+                continue
+            h0, w0 = img.shape[:2]
+            s = min(1.0, args.size / max(h0, w0))
+            if s < 1:
+                img = cv2.resize(img, (round(w0 * s), round(h0 * s)), interpolation=cv2.INTER_AREA)
+            h, w = img.shape[:2]
+            # one body, lens and zoom setting bends straight lines in one way: these photographs share that
+            zoom = "%g mm" % q["focal_mm"] if q.get("focal_mm") else q["name"]
+            rid = "%s_photos_%s" % (safe(ev) or "event", safe("%s %s" % (q.get("body") or "", zoom)))
+            if rid not in recs:
+                recs[rid] = {"id": rid, "event": ev, "files": [], "tripod": False, "periods": 0,
+                             "camera": "%s, %s, %s" % (q.get("body"), q.get("lens"), zoom)}
+                data["recordings"].append(recs[rid])
+            recs[rid]["files"].append(q["source"])
+            recs[rid]["periods"] += 1
+            t = q.get("t_event")
+            p = {"id": pid, "rec": rid, "event": ev, "file": q["source"], "t0": t or 0.0, "t1": t or 0.0, "file_start": 0.0,
+                 "width": w, "height": h, "shot": True, "photo": os.path.join(folder, q["file"]),
+                 "stack_times": [t or 0.0], "frame_time": t or 0.0, "changed": 0.0}
+            if t is not None:
+                p["t_event"] = t
+            if q.get("focal_px"):
+                p["focal_px"] = round(q["focal_px"] * w / q["width"], 2)
+            for sub in ("stacks", "frames"):
+                cv2.imwrite(os.path.join(args.dir, sub, pid + ".jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            cv2.imwrite(os.path.join(args.dir, "masks", pid + ".png"), np.full((h, w), 255, np.uint8))
+            cv2.imwrite(os.path.join(args.dir, "enh", pid + ".png"), enhance(img.astype(np.float32) @ np.float32([0.114, 0.587, 0.299])))
+            data["periods"].append(p)
+            have.add(pid)
+            added += 1
+            save_json(path, data)
+    print("%d photographs added, %d views in all" % (added, len(data["periods"])))
+
+
+def start_focal(p):
+    """(starting focal length in pixels, 1 when the camera wrote it down)"""
+    return (p["focal_px"], 1) if p.get("focal_px") else (1.2 * max(p["width"], p["height"]), 0)
+
+
+def tell_focals(db, periods):
+    """Write the focal lengths that are known into a COLMAP database made by COLMAP itself."""
+    import sqlite3
+    con = sqlite3.connect(db)
+    for p in periods:
+        f, known = start_focal(p)
+        if known:
+            par = np.array([f, p["width"] / 2.0, p["height"] / 2.0, 0.0]).tobytes()
+            con.execute("UPDATE cameras SET params=?, prior_focal_length=1 WHERE camera_id="
+                        "(SELECT camera_id FROM images WHERE name=?)", (par, p["id"] + ".png"))
+    con.commit()
+    con.close()
+
+
+# ----------------------------------------------------------------------------
 # match: features and matches between the clean images (COLMAP does this part)
 
 
@@ -402,6 +521,7 @@ def cmd_match(args):
             "--SiftExtraction.use_gpu", "0", "--SiftExtraction.num_threads", th,
             "--SiftExtraction.max_num_features", str(args.features),
             "--SiftExtraction.peak_threshold", str(args.peak)], log)
+    tell_focals(db, periods)
     n, same = mark_same_pose(d, db)
     print("%d still periods repeat an earlier view of their tripod camera (%d marked in all)" % (n, len(same)), flush=True)
     with open(os.path.join(cm, "skip.txt"), "w") as fh:
@@ -757,9 +877,10 @@ def write_database(db, periods, xy, log_path):
     con = sqlite3.connect(db)
     for i, p in enumerate(periods, 1):
         w, h = p["width"], p["height"]
-        par = np.array([1.2 * max(w, h), w / 2.0, h / 2.0, 0.0])
+        f, known = start_focal(p)
+        par = np.array([f, w / 2.0, h / 2.0, 0.0])
         con.execute("INSERT INTO cameras (camera_id, model, width, height, params, prior_focal_length) "
-                    "VALUES (?, 2, ?, ?, ?, 0)", (i, w, h, par.tobytes()))
+                    "VALUES (?, 2, ?, ?, ?, ?)", (i, w, h, par.tobytes(), known))
         con.execute("INSERT INTO images (image_id, name, camera_id) VALUES (?, ?, ?)", (i, p["id"] + ".png", i))
         k = np.ascontiguousarray(xy[p["id"]], np.float32)
         con.execute("INSERT INTO keypoints (image_id, rows, cols, data) VALUES (?, ?, 2, ?)", (i, len(k), k.tobytes()))
@@ -896,6 +1017,8 @@ def build_problem(dirpath, log=print):
                 st = p["id"]
             last[p["rec"]] = (i, st)
         views.append({"station": st, "width": p["width"], "height": p["height"], "camera": device.get(p["rec"])})
+        if p.get("focal_px"):
+            views[-1]["focal"] = p["focal_px"]
         if p.get("shot"):                      # one frame of a take by hand: the next frame is from nearly the same place
             views[-1].update(take="%s %s" % (p["rec"], p.get("file", "")), time=float(p["t0"]))
     log("%d views, %d stations, %d tracks, %d observations (%d tracks dropped as inconsistent)" % (
@@ -1252,11 +1375,18 @@ def dlt_poses(X, xy, width, thr, iters=600, rng=None):
     return sorted(out, key=lambda r: -r[0])[:5]
 
 
-def resect(X, xy, width, thr=8.0, rng=None):
+FOCAL_NOTE_SD = 0.05       # a photo camera's note of its focal length is this good (natural log): zoom lenses report coarse steps
+FOCAL_NOTE_WORST = 0.15    # further off than this, a start is not believed
+
+
+def resect(X, xy, width, thr=8.0, rng=None, noted=None):
     """Position, rotation and focal length of a view from room points: (inliers, R, f, C) or None.
 
     Tries a row of focal lengths; each with RANSAC (three points and a check), then refines.
+    With `noted`, the focal length in pixels that the camera wrote down, only lengths near it.
     """
+    span = (0.45 * width, 30 * width) if noted is None else (noted * math.exp(-FOCAL_NOTE_WORST), noted * math.exp(FOCAL_NOTE_WORST))
+    row = [g * width for g in (0.8, 0.95, 1.15, 1.4, 1.7, 2.1, 2.6, 3.2, 4.0)] if noted is None else [noted * g for g in (0.95, 1.0, 1.05)]
     from scipy.optimize import least_squares
     try:
         import cv2
@@ -1277,9 +1407,9 @@ def resect(X, xy, width, thr=8.0, rng=None):
     if cv2 is None:
         tries = dlt_poses(X, xy, width, 4 * thr, rng=rng)
     else:
-        tries = [r for r in (one(g * width, 2 * thr, 300) for g in (0.8, 0.95, 1.15, 1.4, 1.7, 2.1, 2.6, 3.2, 4.0)) if r]
+        tries = [r for r in (one(f, 2 * thr, 300) for f in row) if r]
     for r in sorted(tries, key=lambda r: -r[0])[:3]:
-        p, inl = np.r_[r[1], r[2], math.log(r[3])], r[4]
+        p, inl = np.r_[r[1], r[2], math.log(min(max(r[3], span[0] * 1.001), span[1] / 1.001))], r[4]
 
         def res(p, m):
             c = X[m] @ rotmat(p[:3]).T + p[3:6]
@@ -1288,8 +1418,8 @@ def resect(X, xy, width, thr=8.0, rng=None):
             if len(inl) < 6:
                 break
             p = least_squares(res, p, args=(inl,), loss="soft_l1", f_scale=2.0, x_scale="jac", max_nfev=60,
-                              bounds=(np.r_[np.full(6, -np.inf), math.log(0.45 * width)],
-                                      np.r_[np.full(6, np.inf), math.log(30 * width)])).x
+                              bounds=(np.r_[np.full(6, -np.inf), math.log(span[0])],
+                                      np.r_[np.full(6, np.inf), math.log(span[1])])).x
             e = np.linalg.norm(res(p, np.arange(len(X))).reshape(-1, 2), axis=1)
             front = (X @ rotmat(p[:3]).T + p[3:6])[:, 2] > 0
             inl = np.where((e < t) & front)[0]
@@ -1338,7 +1468,8 @@ class Solver:
     views: list of {"station": key, "width": w, "height": h}. Views of one station share
     one position. obs: view index, track index and pixel position of every feature; a
     track is one room point seen in several views. A single frame of a continuous take by hand may
-    carry "take" and "time" (seconds): whoever holds the camera walks, but does not jump.
+    carry "take" and "time" (seconds): whoever holds the camera walks, but does not jump. "focal" is a
+    focal length in pixels that the camera itself wrote down.
     """
 
     def __init__(self, views, ov, ot, oxy, seed=0, log=print):
@@ -1368,6 +1499,7 @@ class Solver:
         self.level = None                           # weak knowledge of the cameras' height: (up, height, spread)
         self.take = [v.get("take") for v in views]
         self.time = np.array([float(v.get("time") or 0.0) for v in views])
+        self.noted = np.array([float(v.get("focal") or np.nan) for v in views])      # focal lengths the cameras wrote down
         self.anchor = None                          # (track indices, their true places): keeps the frame where it is
 
     # ---- within one station: views differ by a rotation and a zoom
@@ -1856,6 +1988,10 @@ class Solver:
         cur = [np.nan_to_num(self.C).copy(), self.R.copy(), np.log(np.where(self.vplaced, self.f, 1.0)), kl, self.X[pt].copy()]
         lo, hi = np.log(0.4 * self.width), np.log(60 * self.width)
         xy, N = self.xy[o], len(o)
+        # a noted focal length weighs as much as ten features. One is enough in a made-up room, where errors are
+        # independent; in real photographs they are not, and views ran 20% off at no gain in picture error
+        fv, fsd = vs[np.isfinite(self.noted[vs])], FOCAL_NOTE_SD / math.sqrt(10)
+        f0 = np.log(self.noted[fv])
         # the anchor's points are in every refinement: many views of it from one place weigh as much as four
         W = np.where(np.isin(self.ot[o], self.always), np.minimum(1.0, 4.0 / self.crowd()[v]), 1.0) if len(self.always) else np.ones(N)
 
@@ -1883,6 +2019,8 @@ class Solver:
                 c += 0.5 * float((((q[0][sa] - q[0][sb]) / ssd[:, None]) ** 2).sum()) / f_scale ** 2
             if free_k:
                 c += 0.25 * float(((q[3] / ksd) ** 2)[free[oK:]].sum()) / f_scale ** 2
+            if len(fv):
+                c += 0.5 * float((((q[2][fv] - f0) / fsd) ** 2).sum()) / f_scale ** 2
             return c
 
         def step_to(q, dc, dx):
@@ -1924,6 +2062,9 @@ class Solver:
                 i = np.where(free[oK:])[0]
                 H[col[oK + i], col[oK + i]] += 1 / ksd[i] ** 2
                 b[col[oK + i]] -= cur[3][i] / ksd[i] ** 2
+            if len(fv):
+                H[col[oF + fv], col[oF + fv]] += 1 / fsd ** 2
+                b[col[oF + fv]] -= (cur[2][fv] - f0) / fsd ** 2
             if self.level:
                 up, h0, sd = self.level
                 for q in tall:
@@ -2065,7 +2206,7 @@ class Solver:
                 r = rotation_focal(unit(X - self.C[s]), xy, self.width[v], rng=self.rng)
                 r = r and r + (None,)
             else:
-                r = resect(X, xy, self.width[v], rng=self.rng)
+                r = resect(X, xy, self.width[v], rng=self.rng, noted=self.noted[v] if np.isfinite(self.noted[v]) else None)
                 near = self.expected_place(v)
                 if near is not None and (r is None or np.linalg.norm(r[3] - near[0]) > 4 * near[1]):
                     r = rotation_focal(unit(X - near[0]), xy, self.width[v], rng=self.rng)
@@ -2523,6 +2664,8 @@ def colmap_start(dirpath, periods, threads=8, skip=None, reuse=False):
            # it is a first model only: fewer of the global refinements that take most of the time
            "--Mapper.ba_global_frames_ratio", "1.3", "--Mapper.ba_global_points_ratio", "1.3",
            "--Mapper.ba_global_max_refinements", "2"]
+    if all(p.get("focal_px") for p in periods):       # photographs only: every focal length is known well enough for a start
+        cmd += ["--Mapper.ba_refine_focal_length", "0"]
     if skip is not None:
         lst = os.path.join(out, "images.txt")
         with open(lst, "w") as fh:
@@ -2605,7 +2748,14 @@ def solve_from(sol, models, log=print):
 
     def single(mdl):
         return [v for v in mdl if sol.st[v] not in multi and not sol.hold[v]]
-    models = [m for m in (models or []) if len(single(m)) >= 3]
+
+    def sane(v, x):                        # a start that is far from what the camera wrote down is a runaway
+        return not np.isfinite(sol.noted[v]) or abs(math.log(x[2] / sol.noted[v])) < FOCAL_NOTE_WORST
+    n = sum(len(m) for m in models or [])
+    models = [{v: x for v, x in m.items() if sane(v, x)} for m in models or []]
+    if n > sum(len(m) for m in models):
+        log("first model: %d views left out, their focal lengths are not what the camera wrote down" % (n - sum(len(m) for m in models)))
+    models = [m for m in models if len(single(m)) >= 3]
     if not models or len(single(models[0])) < 5:
         log("own start (no usable first model)")
         return sol.run()
@@ -3019,6 +3169,12 @@ def cmd_export(args):
         tl = timeline.get(os.path.basename(p["file"]))
         if tl:
             e["t0_event"], e["t1_event"] = round(tl[0] * p["t0"] + tl[1], 3), round(tl[0] * p["t1"] + tl[1], 3)
+        if p.get("photo"):
+            e["photo"] = True
+            if p.get("t_event") is not None:
+                e["t0_event"] = e["t1_event"] = p["t_event"]
+            if p.get("focal_px"):
+                e["f_px_camera"] = p["focal_px"]
         if v["placed"]:
             Rr = np.array(v["R"]) @ Q.T
             e.update({"position": np.round(stations[v["station"]], 4).tolist(), "station": v["station"],
@@ -3088,6 +3244,11 @@ def cmd_export(args):
             dst = os.path.join(cm, "images", p["id"] + ".jpg")
             if not os.path.exists(dst):
                 shutil.copyfile(src, dst)
+            if p.get("photo") and os.path.exists(p["photo"]):        # the 16-bit picture, for the training
+                deep = os.path.join(cm, "images", p["id"] + ".tif")
+                if not os.path.exists(deep):
+                    shutil.copyfile(p["photo"], deep + ".part")
+                    os.replace(deep + ".part", deep)
             mine, dst = os.path.join(d, "masks", p["id"] + ".png"), os.path.join(cm, "masks", p["id"] + ".jpg.png")
             ig = ignore_mask(d, p["id"], w, h) if cv2 is not None else None
             if ig is None and (disp is None or cv2 is None):
@@ -3155,6 +3316,11 @@ def cmd_export(args):
     plot_top(os.path.join(d, "top.png") if not args.plot else args.plot, out, P, seen, args.title)
     print("wrote %s, %s and the plot: %d views, %d points" % (
         args.json or os.path.join(d, "cameras.json"), cm, sum(v["placed"] for v in m["views"]), len(tracks)))
+    ph = [(v, p) for v, p in zip(m["views"], periods) if p.get("photo")]
+    if ph:
+        r = [v["f"] / p["focal_px"] - 1 for v, p in ph if v["placed"] and p.get("focal_px")]
+        print("photographs: %d of %d placed%s" % (sum(v["placed"] for v, _ in ph), len(ph), "; solved focal length against the "
+              "camera's own note: median %+.1f%%, most %.1f%%" % (100 * np.median(r), 100 * np.abs(r).max()) if r else ""))
 
 
 def plot_top(path, cams, X, seen, title):
@@ -3431,6 +3597,14 @@ def main():
     s.add_argument("-n", type=int, default=31, help="frames per still period (default 31)")
     s.add_argument("--workers", type=int, default=8)
     s.set_defaults(fn=cmd_stack)
+    s = sub.add_parser("photos", help="add photographs as views")
+    s.add_argument("dir")
+    s.add_argument("photos", nargs="+", metavar="PHOTOS.json", help="written by evstills.py develop")
+    s.add_argument("--size", type=int, default=2880, help="longer side used for finding features (default 2880)")
+    s.add_argument("--only", action="append", default=[], help="only photographs of this name (a pattern; may be repeated)")
+    s.add_argument("--widest", type=float, default=0.0, metavar="F",
+                   help="only views at least this wide: focal length at most F times the longer side (1.0 is 36 mm on a full-frame camera)")
+    s.set_defaults(fn=cmd_photos)
     s = sub.add_parser("match", help="features and matches between the clean images")
     s.add_argument("dir")
     s.add_argument("--threads", type=int, default=8)

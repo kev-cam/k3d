@@ -383,6 +383,41 @@ def test_wild(rng):
         off, sol.f[0] / (2.5 * W)))
 
 
+def test_noted_focal(rng):
+    """Photographs: the focal length that the camera wrote down keeps a view of a flat wall at its distance."""
+    X = np.c_[np.zeros(120), rng.uniform(1.0, 4.0, 120), rng.uniform(0.5, 2.5, 120)] + rng.normal(0, 0.004, (120, 3))
+    C, R, f = np.array([7.0, 2.5, 1.5]), look(180, 0), 2.5 * W
+    xc = (X - C) @ R.T
+    xy = f * xc[:, :2] / xc[:, 2:] + [W / 2, H / 2] + rng.normal(0, 1.0, (120, 2))
+    far = {}
+    for name, note in (("none", None), ("noted", 1.03 * f)):
+        sol = evcam.Solver([{"station": 0, "width": W, "height": H, "focal": note}], np.zeros(120, int), np.arange(120), xy, log=lambda *a: None)
+        sol.X = X.copy()
+        far[name] = np.linalg.norm(sol.C[0] - C) if sol.place_views(20, 0.35) else 99.0
+    check("a noted focal length keeps a view of a flat wall at its distance", far["noted"] < 0.35 and far["noted"] < 0.5 * far["none"],
+          "%.2f m off at 7 m with a note that is 3%% wrong, %.2f m without one" % (far["noted"], far["none"]))
+
+    # a first model in which one view ran off: a thousand times the zoom from a thousand times as far
+    pts, views, ov, ot, oxy = make_scene(rng)
+    pick = [i for i in range(len(views)) if i % 2 == 0]
+    keep = np.isin(ov, pick)
+    vs = [dict(views[i], station=i, focal=views[i]["f"] * math.exp(rng.normal(0, 0.03))) for i in pick]
+    sol = evcam.Solver(vs, np.searchsorted(pick, ov[keep]), ot[keep], oxy[keep], log=lambda *a: None)
+    mdl = {i: (v["R"], v["C"], v["f"], 0.0, 300) for i, v in enumerate(vs)}
+    run = next(i for i, v in enumerate(vs) if 1.5 < v["f"] / W < 3.5)
+    mdl[run] = (vs[run]["R"], vs[run]["C"] - 7000 * vs[run]["R"][2], 1000 * vs[run]["f"], 0.0, 300)
+    evcam.solve_from(sol, [mdl], log=lambda *a: None)
+    c = compare(sol, pts, vs)
+    check("a view that ran off in the first model is taken out and put back", sol.vplaced[run] and c["pos"][run] < 0.40 and c["foc"][run] < 0.06,
+          "%.1f cm, focal length %.2f%% off" % (100 * c["pos"].get(run, 99), 100 * c["foc"][run]))
+    # most views are fixed by the pictures; one that is not may end as far off as its note, and no further
+    wrong = max(abs(v["focal"] / v["f"] - 1) for v in vs)
+    check("notes that are 3% wrong do not spoil what the pictures know better", sol.vplaced.all() and np.median(c["foc"]) < 0.003
+          and np.median(list(c["pos"].values())) < 0.02 and np.max(c["foc"]) < wrong + 0.01,
+          "focal lengths %.2f%% off in the middle, %.2f%% at worst (the worst note: %.1f%%); positions %.1f cm in the middle" % (
+              100 * np.median(c["foc"]), 100 * np.max(c["foc"]), 100 * wrong, 100 * np.median(list(c["pos"].values()))))
+
+
 def test_take(rng):
     """Frames of one take by hand: a zoomed-in frame that a solve puts metres away is noticed and put back."""
     true = np.array([6.0, 2.0, 1.5]) + np.cumsum(rng.normal(0, 0.05, (8, 3)), axis=0)
@@ -444,16 +479,127 @@ def test_page(rng):
     check("matches from one corner of the page only are refused", evcam.place_page(few, shoot(few), W, H, aspect) is None)
 
 
+def test_scan_by_keys():
+    """Files with an index are scanned by their key frames: same pictures at the same times, same still periods."""
+    import shutil
+    import subprocess
+    import tempfile
+    try:
+        import cv2
+    except ImportError:
+        print("SKIP  scan by key frames: this Python has no OpenCV")
+        return
+    if not shutil.which("ffmpeg"):
+        print("SKIP  scan by key frames: no ffmpeg")
+        return
+    rng = np.random.default_rng(5)
+    wall = cv2.resize(rng.integers(30, 220, (50, 120), np.uint8), (1200, 500), interpolation=cv2.INTER_CUBIC)
+    for _ in range(150):
+        x, y = int(rng.integers(0, 1150)), int(rng.integers(0, 470))
+        cv2.rectangle(wall, (x, y), (x + 20, y + 14), int(rng.integers(0, 255)), -1)
+    fps, still, total = 25, ((0, 61), (67, 130)), 130
+    with tempfile.TemporaryDirectory() as t:
+        raw = os.path.join(t, "raw")
+        with open(raw, "wb") as f:                # still, a pan of six seconds, still; a clock in the corner
+            for i in range(total * fps):
+                sec = i / fps
+                x = int(round(400 * min(1.0, max(0.0, (sec - 61) / 6))))
+                im = wall[100:370, 100 + x:580 + x].copy()
+                im[:20, :20] = int(sec) % 250
+                f.write(im.tobytes())
+        src = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "480x270", "-r", str(fps), "-i", raw,
+               "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-sc_threshold", "0", "-b:v", "1M"]
+        often, seldom, stream = (os.path.join(t, n) for n in ("often.MP4", "seldom.mp4", "often.ts"))
+        jobs = [subprocess.Popen(src + ["-g", str(g), out]) for g, out in ((12, often), (250, seldom), (12, stream))]
+        for j in jobs:
+            j.wait()
+        check("key frames are used when they come often enough", evcam.by_keys(often, 2.0) and not evcam.by_keys(often, 0.5))
+        check("a file with few key frames is read in full", not evcam.by_keys(seldom, 2.0))
+        check("a stream without an index is read in full", not evcam.by_keys(stream, 2.0))
+        info, times, quick = evcam.scan_file(often, 2.0)
+        real, evcam.by_keys = evcam.by_keys, lambda path, step: False
+        try:
+            _, times_full, full = evcam.scan_file(often, 2.0)
+        finally:
+            evcam.by_keys = real
+        same = len(quick) == len(full) and np.array_equal(times, times_full)
+        late = np.abs(quick[:, 4:16, 4:16].mean((1, 2)) - full[:, 4:16, 4:16].mean((1, 2))) if same else np.array([99.0])
+        check("as many samples as in full, within a second of them", same and late.max() < 2.5,
+              "%d and %d, clock apart by at most %.1f" % (len(quick), len(full), late.max()))
+        spans = evcam.split_still(evcam.Shifter(quick), len(quick), 0.75, 3)
+        got = [(float(times[a]), float(times[b])) for a, b in spans]
+        check("the still periods are found in the key frames", len(got) == 2 and
+              all(abs(a - c) <= 2.5 and -4.5 <= b - e <= 0.5 for (a, b), (c, e) in zip(got, still)), str(got))
+
+
+def test_photos():
+    import argparse
+    import json
+    import sqlite3
+    import tempfile
+    try:
+        import cv2
+    except ImportError:
+        print("SKIP  photographs as views: this Python has no OpenCV")
+        return
+    rng = np.random.default_rng(3)
+    with tempfile.TemporaryDirectory() as t:
+        dev, d = os.path.join(t, "dev"), os.path.join(t, "solve")
+        os.makedirs(dev)
+        rows = []
+        for name, w, h, mm, when in (("P_1", 2000, 1334, 24.0, 12.5), ("P_2", 2000, 1334, 24.0, None), ("P_3", 1334, 2000, 50.0, 30.0), ("P_4", 2000, 1334, 200.0, 40.0)):
+            cv2.imwrite(os.path.join(dev, name + ".view.jpg"), cv2.resize(rng.integers(0, 255, (60, 90, 3), np.uint8), (w, h)))
+            with open(os.path.join(dev, name + ".tif"), "wb") as f:
+                f.write(b"deep " + name.encode())
+            r = {"name": name, "file": name + ".tif", "view": name + ".view.jpg", "source": "/x/%s.raw" % name, "event": "Club/2021-03-04",
+                 "width": w, "height": h, "focal_mm": mm, "focal_px": mm / math.hypot(36, 24) * math.hypot(w, h), "body": "Body", "lens": "Zoom"}
+            rows.append(r if when is None else dict(r, t_event=when))
+        with open(os.path.join(dev, "photos.json"), "w") as f:
+            json.dump({"photos": rows}, f)
+        args = argparse.Namespace(dir=d, photos=[os.path.join(dev, "photos.json")], size=1000, only=[], widest=1.5)
+        os.makedirs(d)
+        evcam.cmd_photos(args)
+        evcam.cmd_photos(args)                     # a second run adds nothing
+        data, good = evcam.good_periods(d)
+        ids = [p["id"] for p in good]
+        check("photographs become views, once each, without the narrow one", ids == ["Club-2021-03-04_photo_P_%d" % k for k in (1, 2, 3)] or
+              ids == ["Club-2021-03-04_photo_P-%d" % k for k in (1, 2, 3)], str(ids))
+        by = {p["id"][-1]: p for p in good}
+        check("size and focal length are scaled together", (by["1"]["width"], by["3"]["height"]) == (1000, 1000)
+              and abs(by["1"]["focal_px"] - 24 / math.hypot(36, 24) * math.hypot(1000, 667)) < 0.5, "%d wide, %.1f px" % (by["1"]["width"], by["1"]["focal_px"]))
+        cams = {r["id"]: r["camera"] for r in data["recordings"]}
+        check("photographs at one zoom setting share their lens, others do not, and none counts as a tripod",
+              by["1"]["rec"] == by["2"]["rec"] != by["3"]["rec"] and len(set(cams.values())) == 2 and not any(r["tripod"] for r in data["recordings"]))
+        check("the moment is kept only where it is known", by["1"].get("t_event") == 12.5 and "t_event" not in by["2"])
+        db = os.path.join(t, "c.db")
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE cameras (camera_id INTEGER, params BLOB, prior_focal_length INTEGER)")
+        con.execute("CREATE TABLE images (name TEXT, camera_id INTEGER)")
+        video = {"id": "v", "width": 1920, "height": 1080}
+        for i, p in enumerate(good + [video]):
+            con.execute("INSERT INTO cameras VALUES (?, ?, 0)", (i, np.array([1.0, 2, 3, 0]).tobytes()))
+            con.execute("INSERT INTO images VALUES (?, ?)", (p["id"] + ".png", i))
+        con.commit()
+        con.close()
+        evcam.tell_focals(db, good + [video])
+        got = [(np.frombuffer(a)[0], b) for a, b in sqlite3.connect(db).execute("SELECT params, prior_focal_length FROM cameras ORDER BY camera_id")]
+        check("the camera's own focal length is the starting value, for photographs only",
+              all(abs(g[0] - p["focal_px"]) < 1e-9 and g[1] == 1 for g, p in zip(got, good)) and got[-1] == (1.0, 0), str([round(g[0], 1) for g in got]))
+
+
 def main():
     rng = np.random.default_rng(7)
     test_five_point(rng)
     test_same_centre(rng)
     test_still_and_stack(rng)
     test_coverage()
+    test_photos()
+    test_scan_by_keys()
     test_places(rng)
     test_behind(rng)
     test_wild(rng)
     test_take(rng)
+    test_noted_focal(np.random.default_rng(11))
     test_page(rng)
     test_display(rng)
     test_solve(rng)

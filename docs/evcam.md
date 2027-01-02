@@ -2,6 +2,8 @@
 
 `evcam.py` finds where the cameras of an event stood, from the recordings alone.
 
+- `photos DIR PHOTOS.json`: adds photographs (from `evstills.py develop`) as views, each from its own place, with the focal
+  length the camera wrote down as the starting value. They need no recordings. `--widest 1.7` leaves the narrow ones out.
 - `match --learned`: matches pictures with a learned matcher (optional; needs `kornia` and PyTorch, a GPU helps). Finds far more
   between a tripod view and a hand-held one than the classic matcher.
 - `display --pages DECK --outline SLIDES.json`: the wall display as a target. The deck's page found in a picture gives
