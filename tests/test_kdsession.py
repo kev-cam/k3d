@@ -30,10 +30,11 @@ new = f'''<mlt root="D:/Video/Org/2020-01-01">{prof}{P("c0","a.mp4",ident(1,"00"
 <tractor id="proj"><track producer="{{s1}}"/></tractor></mlt>'''
 for n, x in (("old", old), ("old_backup0", old), ("new", new), ("bad", "<mlt>")):
     open(f"{D}/{n}.kdenlive", "w").write(x)
-os.makedirs(f"{D}/m/sub")
+os.makedirs(f"{D}/m/sub"); os.makedirs(f"{D}/m/k3d")
 for n, x in (("a.mp4", big),                 # where the project says, unchanged
              ("m/b.MTS", b"camera C"),       # right name and size, wrong recording
              ("m/renamed.MTS", small),       # the recording, under another name
+             ("m/k3d/b.MTS", small),         # this project's own folder: never looked into
              ("m/sub/b.MTS", small)):        # a second copy, in a folder more like the old one
     open(f"{D}/{n}", "wb").write(x)
 open(f"{D}/locked.mkv", "wb").write(b"locked")
@@ -63,9 +64,9 @@ assert n["sources"][-1]["file"] == "D:/Snaps/x.MP4"             # a Windows path
 assert set(n["sources"][1]["candidates"]) == {f"{D}/m/b.MTS", f"{D}/m/sub/b.MTS"}
 assert f"{D}/m/sub/b.MTS" in J["shared_sources"] and len(J["shared_sources"]) == 3
 # events are named by folder; Kdenlive's backup folders belong to the event above them
-os.makedirs(f"{D}/ev/Org/2020-01-01/.backup")
+os.makedirs(f"{D}/ev/Org/2020-01-01/.backup"); os.makedirs(f"{D}/ev/Org/2020-01-01/k3d")
 os.makedirs(f"{D}/ev/Org/Sub/2021-02-03/KDEnLive")
-for n in ("Org/2020-01-01/a", "Org/2020-01-01/.backup/a-1480184903076", "Org/Sub/2021-02-03/KDEnLive/b"):
+for n in ("Org/2020-01-01/a", "Org/2020-01-01/k3d/talk", "Org/2020-01-01/.backup/a-1480184903076", "Org/Sub/2021-02-03/KDEnLive/b"):
     open(f"{D}/ev/{n}.kdenlive", "w").write(old)
 r = subprocess.run([sys.executable, f"{here}/kdsession.py", f"{D}/ev", "--media", f"{D}/m", "-o", f"{D}/e.json"], capture_output=True, text=True)
 print(r.stdout, r.stderr)

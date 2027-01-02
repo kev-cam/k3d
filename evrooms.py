@@ -217,7 +217,7 @@ def cmd_list(root, data, mirror=None, inventory=None):
     cache = load(cache_path, {})
     folders = {}
     for d, subs, names in os.walk(root):
-        subs.sort(key=natural)
+        subs[:] = sorted((x for x in subs if x.lower() != "k3d"), key=natural)      # k3d: this project's own results
         vids = sorted((n for n in names if os.path.splitext(n)[1].lower() in VIDEO_EXT), key=natural)
         if vids:
             proj = {os.path.splitext(n)[0].lower() for n in names if os.path.splitext(n)[1].lower() in PROJECT_EXT}

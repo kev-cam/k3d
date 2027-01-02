@@ -250,9 +250,11 @@ open(f"{E}/broken.mp4", "wb").write(bytes(range(256)) * 8)
 open(f"{E}/empty.wav", "wb").close()
 os.makedirs(f"{E}/slides")
 os.makedirs(f"{E}/.cache")
+os.makedirs(f"{E}/k3d")                             # this project's own results: never read as recordings
 ff("-f", "lavfi", "-i", "testsrc=s=160x90:d=1", "-frames:v", "1", f"{E}/slides/page-01.jpg")
 open(f"{E}/notes.txt", "w").write("notes\n")
 shutil.copy(f"{E}/final-cut.mp4", f"{E}/.cache/thumb.mp4")
+shutil.copy(f"{E}/final-cut.mp4", f"{E}/k3d/talk.mp4")
 
 L = f"{SRC}/Club/long-take"
 os.makedirs(L)
@@ -347,7 +349,7 @@ near = lambda x, y, tol=0.05: x is not None and abs(x - y) <= tol
 # 1. every file: length, streams, picture, frame rate, interlacing, sound, its own timestamps
 f = F["00002.MTS"]
 check(j["event"] == "Club/meet-2024-10" and len(F) == 39 and j["projects"] == ["meet-2024-10.kdenlive"]
-      and j["other_files"] == {"stills": 1, "documents": 1, "other": 0, "skipped": 1},
+      and j["other_files"] == {"stills": 1, "documents": 1, "other": 0, "skipped": 2},
       f"{len(F)} media files listed; project, still, document and hidden files counted apart: {j['other_files']}")
 v, au = f.get("video", {}), (f.get("audio") or [{}])[0]
 check(near(f["duration"], 4) and near(f["start"], 5.4) and near(f["video_start"], 5.4) and near(f["audio_start"], 5.4)

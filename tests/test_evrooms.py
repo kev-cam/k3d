@@ -230,6 +230,8 @@ def main():
     write_video(os.path.join(root, "org1/a1", "2020-01-02 10-00-00.mp4"), screen)
     write_video(os.path.join(root, "org1/b1", "b1.mp4"), kept[("org1/b1", 0)])
     open(os.path.join(root, "org1/b1", "b1.kdenlive"), "w").close()
+    os.makedirs(os.path.join(root, "org1/a1/k3d"))               # this project's own results: no recordings
+    write_video(os.path.join(root, "org1/a1/k3d", "talk.mp4"), kept[("org1/a1", 0)])
     os.makedirs(os.path.join(root, "org2/x1"))
     write_video(os.path.join(root, "org2/x1", "talk.mp4"), film(rng, rooms["b"], camera(rng), crowd))
     os.makedirs(os.path.join(root, "org2/s1"))

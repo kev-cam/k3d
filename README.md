@@ -63,6 +63,10 @@ The order for one event: `evsync.py event` puts every recording on one clock; `e
 For the rebuild, `evpeople.py` masks the people, `evcam.py` finds the cameras, `evsplat.py` trains the room, and
 `viewer/` and `blender/` show it.
 
+Where results go: into a folder named `k3d` inside the event's own folder, beside the recordings they were made from.
+What several events share, such as the model of a room, goes into `k3d/rooms/<room>` at the top of the video tree. The tools
+that search folders for recordings, photographs and projects never look into a folder named `k3d`.
+
 Everything runs on one computer and nothing is sent anywhere. Needed by all: Python 3, numpy, scipy, ffmpeg. Some
 need OpenCV, exiftool or PyTorch with a CUDA GPU; each says so. Each tool has a test on made-up recordings in `tests/`.
 

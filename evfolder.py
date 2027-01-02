@@ -1377,7 +1377,7 @@ def list_folder(folder):
         aup = {os.path.splitext(f)[0] for f in fs if f.lower().endswith(".aup")}
         keep = []
         for x in sorted(dirs):
-            if x.startswith(".") or x.lower() in ("proxy", "proxies") or (x.endswith("_data") and x[:-5] in aup):
+            if x.startswith(".") or x.lower() in ("proxy", "proxies", "k3d") or (x.endswith("_data") and x[:-5] in aup):
                 counts["skipped"] += sum(len(fl) for _, _, fl in os.walk(os.path.join(d, x)))
             else:
                 keep.append(x)

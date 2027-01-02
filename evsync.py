@@ -503,7 +503,7 @@ def gather(inputs):
     for p in inputs:
         if os.path.isdir(p):
             for root, dirs, names in os.walk(p):
-                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d.lower() != "k3d")      # k3d: this project's own results
                 found += [os.path.join(root, n) for n in sorted(names)      # "._x": a Mac's notes about x, not a recording
                           if os.path.splitext(n)[1].lower() in VIDEO_EXT | AUDIO_EXT and not n.startswith("._")]
         elif os.path.isfile(p):

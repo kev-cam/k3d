@@ -269,7 +269,8 @@ def main():
         if os.path.isfile(p):
             found.setdefault(p, os.path.dirname(os.path.abspath(p)))
         elif os.path.isdir(p):
-            for d, _, fs in os.walk(p):
+            for d, dirs, fs in os.walk(p):
+                dirs[:] = [x for x in dirs if x.lower() != "k3d"]      # this project's own results
                 for f in fs:
                     if f.endswith(".kdenlive"):
                         found.setdefault(os.path.join(d, f), p)
@@ -277,7 +278,8 @@ def main():
             sys.exit(f"kdsession: no such path: {p}")
     byname, bysize = defaultdict(list), defaultdict(list)
     for m in a.media:
-        for d, _, fs in os.walk(m):
+        for d, dirs, fs in os.walk(m):
+            dirs[:] = [x for x in dirs if x.lower() != "k3d"]
             for f in fs:
                 p = os.path.join(d, f)
                 byname[f].append(p)

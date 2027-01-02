@@ -149,11 +149,13 @@ def part_event():
     subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=gray:s=160x90:r=10:d=5","-c:v","libx264",
         "-preset","ultrafast",*bx,f"{E}/novoice.mp4"], check=True)
 
+    os.makedirs(f"{E}/k3d"); wav("k3d/own_mix.wav", w12)                    # this project's own results: not looked at
     run = subprocess.run(tool+["event", E, "-o", f"{D}/ev.json", "--cache", f"{D}/cache"], capture_output=True, text=True)
     print(run.stdout, run.stderr)
     j = json.load(open(f"{D}/ev.json")); b = os.path.basename
     cam = {b(c["file"]): c for c in j["cameras"]}; rec = {b(f): r for r in j["recordings"] for f in r["files"]}
     out = {b(l["file"]): l for l in j["left_out"]}; same = {b(s["files"][1]): s for s in j["same_clock"]}
+    check("own_mix" not in json.dumps(j), "event: a folder named k3d (this project's own results) is left alone")
     ref = b(j["reference"]); dref = .003 if ref == "rec_34.wav" else 0.   # event time 0 = the recorder's start
     def err(name, ppm, start, t0=0., t1=None):     # worst distance from the truth over the file, ms
         c = cam[name]; s = c.get("in_recording") or {"rate": 9, "offset": 9}
