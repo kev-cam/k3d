@@ -67,6 +67,10 @@ separate recordings from a second camera:
 - Ordinary feature matching found next to nothing between a tripod view and a hand-held one; a learned matcher did.
 - Two cameras equally far from the speaker still had pictures 12 to 15 ms apart after sync by sound: cameras record
   picture and sound out of step by themselves.
+- A room filmed on many evenings is not one still scene: the furniture moves. Points on moved things agree within an evening
+  and disagree between evenings, and they pull cameras out of place until they are split by evening.
+- Dropping the worst measurement and fitting again loses exactly the points that most views see. Fit robustly, then drop all
+  misfits at once.
 - A camera exposed for the display leaves the speaker nearly black. Lifting everything but the display works, at the
   price of some noise.
 - A question in the middle of a talk is not question time; a change of rate finds it, the first cluster does not.

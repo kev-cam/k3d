@@ -212,6 +212,162 @@ def test_solve(rng):
               "%.1f cm, %.3f deg, %.2f%%" % (100 * pos, ang, 100 * foc))
 
 
+def test_moved_things(rng):
+    """Two evenings in one room: the furniture was moved between them, and it is matched across them all the same."""
+    fixed = rng.random((700, 3)) * [8, 0.2, 3] + np.where(rng.random((700, 1)) < 0.5, 1, 0) * [0, 6, 0]
+    things = rng.random((420, 3)) * [2.5, 1.5, 1.2] + [2.5, 3.0, 0]
+    moved = things + [1.1, -0.7, 0.0]
+    views, obs = [], []
+    for ev in (0, 1):
+        room = np.concatenate([fixed, moved if ev else things])
+        for s in range(5):
+            C, pan0 = np.array([1.0 + 1.4 * s + 0.3 * ev, 0.9 + 0.2 * (s % 2), 1.5]), 90.0
+            for d in (-14, 0, 14):
+                R = look(pan0 + d, rng.uniform(-6, 2))
+                x = (room - C) @ R.T
+                u = 1500 * x[:, :2] / x[:, 2:]
+                see = np.where((x[:, 2] > 0.3) & (np.abs(u) < [W / 2, H / 2]).all(1) & (rng.random(len(x)) < 0.8))[0]
+                obs.append((np.full(len(see), len(views)), see, u[see] + [W / 2, H / 2] + rng.normal(0, 0.4, (len(see), 2))))
+                views.append({"station": "%d%d" % (ev, s), "width": W, "height": H, "event": "evening %d" % ev, "C": C, "R": R})
+    ov, ot, oxy = (np.concatenate([o[k] for o in obs]) for k in range(3))
+    sol = evcam.Solver(views, ov, ot, oxy, seed=5, log=lambda *a: None)
+    first = [i for i, v in enumerate(views) if v["station"][1] in "024" or v["event"] == "evening 0"]
+    poses = {i: (evcam.rotmat(np.radians(rng.normal(0, 0.2, 3))) @ views[i]["R"], views[i]["C"] + rng.normal(0, 0.02, 3), 1500 * (1 + rng.normal(0, 0.01))) for i in first}
+    sol.run_from(poses, free_k=False)
+    check("views of both evenings are placed", sol.vplaced.all(), "%d of %d" % (sol.vplaced.sum(), len(views)))
+    sc, turn, shift = evcam.similarity(np.array([sol.C[sol.st[i]] for i in range(len(views))]), np.array([v["C"] for v in views]))
+    put = lambda X: sc * X @ turn.T + shift  # noqa: E731
+    off = max(np.linalg.norm(put(sol.C[sol.st[i]]) - v["C"]) for i, v in enumerate(views))
+    check("and stand right", off < 0.03, "worst %.1f cm" % (100 * off))
+    apart = sol.ot != sol.home
+    f = np.array([apart[sol.home == k].any() for k in range(700)])
+    check("what is fixed keeps the evenings together", f.mean() < 0.02, "%.1f%% of the fixed points split" % (100 * f.mean()))
+    right = []
+    for ev, room in ((0, things), (1, moved)):
+        for k in range(420):
+            q = np.where((sol.home == 700 + k) & (sol.event[sol.ov] == ev))[0]
+            if len(q) > 2 and len(set(sol.st[sol.ov[q]])) > 1:
+                X = sol.X[sol.ot[q[0]]]
+                right.append(np.isfinite(X[0]) and np.linalg.norm(put(X) - room[k]) < 0.05)
+    sol.triangulate()
+    while sol.part_evenings():
+        sol.triangulate()
+    n = int(np.isfinite(sol.X[sol.home_T:, 0]).sum())
+    check("nothing to split leaves the points alone", n > 100 and sol.part_evenings() == 0 and np.isfinite(sol.X[sol.home_T:, 0]).sum() == n, "%d points of single evenings" % n)
+    check("what was moved has its own place on each evening", len(right) > 300 and np.mean(right) > 0.95, "%.1f%% of %d" % (100 * np.mean(right), len(right)))
+
+
+def test_second_chance(rng):
+    """A view that the rough model could not hold is offered to the finished one."""
+    room = np.concatenate([rng.random((500, 3)) * [8, 0.2, 3] + [0, 7, 0], rng.random((300, 3)) * [7, 2.5, 1.5] + [0.5, 4, 0]])
+    views, obs = [], []
+    for s in range(8):
+        C, R = np.array([0.5 + 0.9 * s, 0.5 + 0.4 * (s % 2), 1.5]), look(90 - 4 * (s - 3.5), rng.uniform(-4, 1))
+        x = (room - C) @ R.T
+        u = 1500 * x[:, :2] / x[:, 2:]
+        see = np.where((x[:, 2] > 0.3) & (np.abs(u) < [W / 2, H / 2]).all(1))[0]
+        obs.append((np.full(len(see), s), see, u[see] + [W / 2, H / 2] + rng.normal(0, 0.4, (len(see), 2))))
+        views.append({"station": "t%d" % s, "width": W, "height": H, "C": C, "R": R})
+    ov, ot, oxy = (np.concatenate([o[k] for o in obs]) for k in range(3))
+
+    class Late(evcam.Solver):
+        done = 0
+
+        def finish(self, *a):
+            self.done += 1
+            return super().finish(*a)
+
+        def place_views(self, least=15, share=0.25, views=None):
+            views = np.arange(self.V) if views is None else views
+            return super().place_views(least, share, views if self.done else [v for v in views if v != 6])
+    sol = Late(views, ov, ot, oxy, seed=3, log=lambda *a: None)
+    sol.run_from({i: (views[i]["R"], views[i]["C"], 1500.0) for i in range(4)}, free_k=False)
+    check("a view refused at first is placed in the end", sol.vplaced.all() and sol.done == 2, "%d of 8, %d finishes" % (sol.vplaced.sum(), sol.done))
+
+
+def test_export_again():
+    """A second export into the same folder replaces the binary model too."""
+    import shutil
+    import struct
+    import tempfile
+    if not shutil.which("colmap"):
+        print("skip  no colmap here: binary models are not written")
+        return
+    with tempfile.TemporaryDirectory() as d:
+        count = []
+        for n in (1, 3):
+            with open(os.path.join(d, "cameras.txt"), "w") as fc, open(os.path.join(d, "images.txt"), "w") as fi:
+                for i in range(1, n + 1):
+                    fc.write("%d SIMPLE_RADIAL 640 480 500 320 240 0\n" % i)
+                    fi.write("%d 1 0 0 0 0 0 %d %d p%d.jpg\n10 10 -1\n" % (i, i, i, i))
+            open(os.path.join(d, "points3D.txt"), "w").close()
+            evcam.binary_model(d)
+            with open(os.path.join(d, "images.bin"), "rb") as fh:
+                count.append(struct.unpack("<Q", fh.read(8))[0])
+    check("a new export replaces the old binary model", count == [1, 3], str(count))
+
+
+def test_long_tracks(rng):
+    """Points that very many views see survive a few views that are wrong about them."""
+    n_view, n_pt = 90, 200
+    pts = rng.uniform([-2, -2, 6], [2, 2, 9], (n_pt, 3))
+    views = [{"station": i, "width": W, "height": H} for i in range(n_view)]
+    C = np.c_[rng.uniform(-3, 3, n_view), rng.uniform(-1, 1, n_view), rng.uniform(-1, 1, n_view)]
+    ov, ot = (a.ravel() for a in np.meshgrid(np.arange(n_view), np.arange(n_pt), indexing="ij"))
+    x = pts[ot] - C[ov]
+    xy = 1500 * x[:, :2] / x[:, 2:] + rng.normal(0, 0.4, (len(ov), 2)) + [W / 2, H / 2]
+    bad = rng.random(len(ov)) < 0.2
+    xy[bad] += rng.uniform(15, 300, bad.sum())[:, None] * evcam.unit(rng.normal(size=(bad.sum(), 2)))
+    sol = evcam.Solver(views, ov, ot, xy, log=lambda *a: None)
+    sol.f[:], sol.vplaced[:], sol.C[sol.st] = 1500.0, True, C
+    sol.triangulate(thr=3.0)
+    have = np.isfinite(sol.X[:, 0])
+    miss = np.linalg.norm(sol.X[have] - pts[have], axis=1)
+    check("points seen by 90 views survive one wrong view in five", have.all(), "%d of %d points" % (have.sum(), n_pt))
+    check("and are right", len(miss) and miss.max() < 0.02, "worst %.1f cm" % (100 * miss.max() if len(miss) else -1))
+    check("the wrong views are dropped, the others kept", not sol.ok[bad].any() and sol.ok[~bad].mean() > 0.999)
+    # two things in equal parts: no majority, so no point
+    mixed = np.where(ot < 2)[0]
+    ot2 = np.zeros(len(mixed), int)
+    half = (ot[mixed] == 1) == (ov[mixed] % 2 == 0)
+    sol = evcam.Solver(views, ov[mixed][half], ot2[half], (1500 * x[mixed, :2] / x[mixed, 2:] + [W / 2, H / 2])[half], log=lambda *a: None)
+    sol.f[:], sol.vplaced[:], sol.C[sol.st] = 1500.0, True, C
+    sol.triangulate(thr=3.0)
+    agree = int(sol.ok.sum())
+    check("a track that shows two things gives at most one of them", not np.isfinite(sol.X[0, 0]) or
+          (min(np.linalg.norm(sol.X[0] - pts[k]) for k in (0, 1)) < 0.02 and agree <= 46), "%d views left" % agree)
+
+
+def test_whole_start(rng):
+    """A first model that put the tripods together by itself is taken whole; one that smeared them is not."""
+    pts, views, ov, ot, oxy = make_scene(rng)
+    quiet = lambda *a: None  # noqa: E731
+    mdl = {}
+    for i, v in enumerate(views):
+        R = evcam.rotmat(np.radians(rng.normal(0, 0.15, 3))) @ v["R"]
+        mdl[i] = (R, v["C"] + rng.normal(0, 0.01, 3), v["f"] * (1 + rng.normal(0, 0.005)), 0.0, 300)
+    wrong = [i for i, v in enumerate(views) if v["station"] == "B"][2]
+    missing = [i for i, v in enumerate(views) if v["station"] in "ACD"][::5]
+    mdl[wrong] = (mdl[wrong][0], mdl[wrong][1] + [0.9, 0.4, 0.0], 1.3 * mdl[wrong][2], 0.0, 300)
+    for i in missing:
+        del mdl[i]
+    sol = evcam.Solver(views, ov, ot, oxy, seed=3, log=quiet)
+    start = evcam.tripods_agree(sol, mdl, log=quiet)
+    check("a first model with its tripods in place is taken, without the view it has wrong",
+          start is not None and set(start) == set(mdl) - {wrong}, "%d views" % len(start or {}))
+    t0 = time.time()
+    evcam.solve_from(sol, [mdl], log=quiet)
+    c, st = compare(sol, pts, views), sol.stats()
+    check("the solve from it places every view", st["views"] == len(views), "%d of %d, %.0f s" % (st["views"], len(views), time.time() - t0))
+    check("and is as good as from nothing", max(c["pos"].values()) < 0.05 and np.nanmax(c["dir"]) < 0.2 and np.nanmax(c["foc"]) < 0.01,
+          "%.1f cm, %.3f deg, %.2f%%" % (100 * max(c["pos"].values()), np.nanmax(c["dir"]), 100 * np.nanmax(c["foc"])))
+    # the usual fault with narrow views: each one somewhere else along its line of sight, with the zoom to match
+    smeared = {i: (x[0], x[1] + rng.uniform(-1.5, 1.5) * x[0][2], x[2] * rng.uniform(0.7, 1.4), 0.0, 300) for i, x in mdl.items()}
+    check("a first model with smeared tripods is not taken", evcam.tripods_agree(sol, smeared, log=quiet) is None)
+    few = {i: mdl[i] for i in list(mdl)[:10]}
+    check("nor is one of a small part of the views", evcam.tripods_agree(sol, few, log=quiet) is None)
+
+
 def test_display(rng):
     """Solve from a wall display of known shape: tripod views and single frames, lenses that bend lines."""
     pts, views, ov, ot, oxy = make_scene(rng)
@@ -479,6 +635,35 @@ def test_page(rng):
     check("matches from one corner of the page only are refused", evcam.place_page(few, shoot(few), W, H, aspect) is None)
 
 
+def test_tracks(rng):
+    """A few wrong matches must not cost the long chains, and must not mix things up."""
+    views, things = 40, 300
+    seen = rng.random((views, things)) < 0.7
+    number = np.full((views, things), -1)
+    number[seen] = np.arange(seen.sum())
+    view, thing = np.where(seen)
+    ea, eb, w = [], [], []
+    for a in range(views):
+        for b in range(a + 1, views):
+            both = np.where(seen[a] & seen[b])[0]
+            both = both[rng.random(len(both)) < 0.5]
+            x, y = number[a, both], number[b, both].copy()
+            wrong = rng.random(len(both)) < 0.02
+            y[wrong] = rng.choice(number[b][seen[b]], wrong.sum())
+            ea, eb, w = ea + [x], eb + [y], w + [np.full(len(both), len(both))]
+    node, track, split = evcam.make_tracks(np.concatenate(ea), np.concatenate(eb), np.concatenate(w), view)
+    check("chains with a wrong match are kept", split >= 1 and len(node) > 0.95 * seen.sum(), "%d of %d features, %d chains split" % (len(node), seen.sum(), split))
+    check("no chain holds two features of one image", len(np.unique(np.c_[track, view[node]], axis=0)) == len(node))
+    main_thing = np.array([np.bincount(thing[node][track == t]).argmax() for t in range(track.max() + 1)])
+    right = float((main_thing[track] == thing[node]).mean())
+    check("a chain shows one thing", right > 0.99, "%.1f%% of the features in the right chain" % (100 * right))
+    longest = np.bincount(track).max()
+    check("the long chains stay long", np.median(np.bincount(track)[track]) > 0.6 * 0.7 * views, "longest %d, half of the features in chains of %d or more" % (longest, np.median(np.bincount(track)[track])))
+    e = [np.array([0, 1, 3]), np.array([1, 2, 4])]
+    node, track, split = evcam.make_tracks(*e, np.ones(3), np.array([0, 1, 2, 0, 1]))
+    check("chains without a contradiction are left as they are", split == 0 and node.tolist() == [0, 1, 2, 3, 4] and track.tolist() == [0, 0, 0, 1, 1])
+
+
 def test_scan_by_keys():
     """Files with an index are scanned by their key frames: same pictures at the same times, same still periods."""
     import shutil
@@ -595,6 +780,7 @@ def main():
     test_coverage()
     test_photos()
     test_scan_by_keys()
+    test_tracks(np.random.default_rng(13))
     test_places(rng)
     test_behind(rng)
     test_wild(rng)
@@ -603,6 +789,11 @@ def main():
     test_page(rng)
     test_display(rng)
     test_solve(rng)
+    test_whole_start(np.random.default_rng(17))
+    test_long_tracks(np.random.default_rng(19))
+    test_moved_things(np.random.default_rng(23))
+    test_second_chance(np.random.default_rng(29))
+    test_export_again()
     print("FAILED: %s" % ", ".join(FAILED) if FAILED else "all passed")
     sys.exit(1 if FAILED else 0)
 

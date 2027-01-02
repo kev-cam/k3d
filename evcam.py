@@ -946,6 +946,8 @@ def cmd_match_learned(args):
 def read_database(db):
     """Image ids by name, feature positions by image id, verified matches by image id pair."""
     import sqlite3
+    if not os.path.exists(db):             # sqlite3 would make an empty one
+        sys.exit("evcam.py: no matches yet (%s): run the match step first" % db)
     con = sqlite3.connect(db)
     ids = {name: iid for iid, name in con.execute("SELECT image_id, name FROM images")}
     kps = {}
@@ -959,31 +961,75 @@ def read_database(db):
     return ids, kps, pairs
 
 
+def make_tracks(ea, eb, weight, view):
+    """Chains of matches that show one thing: (feature numbers, track number of each, tracks that had to be split).
+
+    Matches join feature ea[i] to feature eb[i]; view[f] is the image of feature f. One wrong match
+    joins two things, and then one image holds two features of the chain. Dropping such chains would
+    lose the best ones: with hundreds of images nearly every long chain has a wrong match somewhere.
+    So they are put together again, the most trusted matches first, and a match that would put two
+    features of one image into one chain is refused. A match is trusted when many other features
+    match both its ends; between equals weight[i] decides (the number of matches of its image pair).
+    """
+    from scipy.sparse import coo_matrix, csr_matrix
+    from scipy.sparse.csgraph import connected_components
+    _, lab = connected_components(coo_matrix((np.ones(len(ea)), (ea, eb)), shape=(len(view), len(view))), directed=False)
+    node = np.unique(np.concatenate([ea, eb]))
+    lv, count = np.unique(np.c_[lab[node], view[node]], axis=0, return_counts=True)
+    clash = np.unique(lv[count > 1, 0])
+    lab = lab.astype(np.int64)
+    if len(clash):
+        up = {f: f for f in node[np.isin(lab[node], clash)].tolist()}
+        has = {f: {v} for f, v in zip(up, view[list(up)].tolist())}
+
+        def top(f):
+            while up[f] != f:
+                up[f] = up[up[f]]
+                f = up[f]
+            return f
+        e = np.where(np.isin(lab[ea], clash))[0]
+        num = np.zeros(len(view), np.int64)
+        part = np.array(list(up))
+        num[part] = np.arange(len(part))
+        a, b = num[ea[e]], num[eb[e]]
+        A = csr_matrix((np.ones(2 * len(e), np.int32), (np.r_[a, b], np.r_[b, a])), shape=(len(part), len(part)))
+        A.data[:] = 1
+        both = np.concatenate([np.asarray(A[a[i:i + 200000]].multiply(A[b[i:i + 200000]]).sum(1)).ravel()
+                               for i in range(0, len(e), 200000)])       # features that match both ends
+        e = e[np.lexsort((-np.asarray(weight)[e], -both))]
+        for a, b in zip(ea[e].tolist(), eb[e].tolist()):
+            a, b = top(a), top(b)
+            if a == b:
+                continue
+            if len(has[a]) < len(has[b]):
+                a, b = b, a
+            if has[a].isdisjoint(has[b]):
+                up[b] = a
+                has[a] |= has.pop(b)
+        lab[part] = len(view) + np.array([top(f) for f in up])
+    _, track, size = np.unique(lab[node], return_inverse=True, return_counts=True)
+    keep = size[track] > 1
+    return node[keep], np.unique(track[keep], return_inverse=True)[1], len(clash)
+
+
 def build_problem(dirpath, log=print):
     """Views, stations and feature tracks from periods.json and the match database."""
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
     data, periods = good_periods(dirpath)
     ids, kps, pairs = read_database(os.path.join(dirpath, "colmap", "database.db"))
     periods = [p for p in periods if p["id"] + ".png" in ids and not p.get("same_as")]
     view_of = {ids[p["id"] + ".png"]: i for i, p in enumerate(periods)}
     n = [len(kps[ids[p["id"] + ".png"]]) for p in periods]
     off = np.concatenate([[0], np.cumsum(n)])
-    ea, eb, pm = [], [], {}
+    ea, eb, weight, pm = [], [], [], {}
     for (a, b), m in pairs.items():
         if a in view_of and b in view_of:
             ea.append(off[view_of[a]] + m[:, 0])
             eb.append(off[view_of[b]] + m[:, 1])
+            weight.append(np.full(len(m), len(m)))
             pm[(view_of[a], view_of[b])] = m
-    ea, eb = np.concatenate(ea), np.concatenate(eb)
-    _, lab = connected_components(coo_matrix((np.ones(len(ea)), (ea, eb)), shape=(off[-1], off[-1])), directed=False)
-    node = np.unique(np.concatenate([ea, eb]))
-    view = np.searchsorted(off, node, side="right") - 1
-    lv = np.unique(np.c_[lab[node], view], axis=0, return_counts=True)
-    clash = np.unique(lv[0][lv[1] > 1, 0])                 # a track with two features in one image
-    keep = ~np.isin(lab[node], clash)
-    node, view = node[keep], view[keep]
-    track = np.unique(lab[node], return_inverse=True)[1]
+    view = np.repeat(np.arange(len(periods)), n)
+    node, track, split = make_tracks(np.concatenate(ea), np.concatenate(eb), np.concatenate(weight), view)
+    view = view[node]
     xy = np.concatenate([kps[ids[p["id"] + ".png"]] for p in periods])[node]
     gone = np.zeros(len(node), bool)       # features on something to ignore (people, as a rule)
     for i, p in enumerate(periods):
@@ -1016,13 +1062,14 @@ def build_problem(dirpath, log=print):
             elif j is not None:
                 st = p["id"]
             last[p["rec"]] = (i, st)
-        views.append({"station": st, "width": p["width"], "height": p["height"], "camera": device.get(p["rec"])})
+        views.append({"station": st, "width": p["width"], "height": p["height"], "camera": device.get(p["rec"]),
+                      "event": p.get("event")})
         if p.get("focal_px"):
             views[-1]["focal"] = p["focal_px"]
         if p.get("shot"):                      # one frame of a take by hand: the next frame is from nearly the same place
             views[-1].update(take="%s %s" % (p["rec"], p.get("file", "")), time=float(p["t0"]))
-    log("%d views, %d stations, %d tracks, %d observations (%d tracks dropped as inconsistent)" % (
-        len(views), len({v["station"] for v in views}), track.max() + 1, len(view), len(clash)))
+    log("%d views, %d stations, %d tracks, %d observations (%d chains of matches had to be split)" % (
+        len(views), len({v["station"] for v in views}), track.max() + 1, len(view), split))
     return periods, views, view, track, xy, kpi, disp
 
 
@@ -1500,6 +1547,10 @@ class Solver:
         self.take = [v.get("take") for v in views]
         self.time = np.array([float(v.get("time") or 0.0) for v in views])
         self.noted = np.array([float(v.get("focal") or np.nan) for v in views])      # focal lengths the cameras wrote down
+        self.event = np.unique([str(v.get("event")) for v in views], return_inverse=True)[1].ravel()
+        self.home = self.ot                         # the tracks as matched; part_evenings() may split them by event
+        self.home_T = self.T
+        self.torn = np.zeros(self.T, bool)          # tracks without a majority for any one place
         self.anchor = None                          # (track indices, their true places): keeps the frame where it is
 
     # ---- within one station: views differ by a rotation and a zoom
@@ -1785,43 +1836,110 @@ class Solver:
         return np.where(self.ok & self.vplaced[self.ov])[0]
 
     def triangulate(self, min_angle=1.0, thr=4.0, rounds=2):
-        """Room points for all tracks seen from two or more placed stations."""
-        for _ in range(rounds):
-            o = self.active()
-            t, d, c = self.ot[o], self.world_rays(o), self.C[self.st[self.ov[o]]]
-            A = np.eye(3) - d[:, :, None] * d[:, None, :]
-            M = np.zeros((self.T, 3, 3))
-            b = np.zeros((self.T, 3))
-            np.add.at(M, t, A)
-            np.add.at(b, t, np.einsum("nij,nj->ni", A, c))
-            X = np.full((self.T, 3), np.nan)
-            good = np.abs(np.linalg.det(M)) > 1e-12
-            X[good] = np.linalg.solve(M[good], b[good][:, :, None])[:, :, 0]
-            self.X = X
+        """Room points for all tracks seen from two or more placed stations.
+
+        A track may hold views that do not belong to it or that stand wrong. The point is fitted so that
+        views far off count for little, then all views more than `thr` pixels off are dropped together;
+        the point stays when at least half of its views (and at least two) agree on it, from directions
+        at least `min_angle` degrees apart. Dropping one view at a time would lose the points that a
+        hundred views see, and those are the best ones.
+        """
+        o = self.active()
+        t, d, c = self.ot[o], self.world_rays(o), self.C[self.st[self.ov[o]]]
+        outer = d[:, :, None] * d[:, None, :]
+        A = (np.eye(3) - outer).reshape(-1, 9)
+        b = c - d * (d * c).sum(1, keepdims=True)
+        self.X = np.full((self.T, 3), np.nan)
+
+        def fit(w, todo):
+            """Weighted least squares for the tracks in todo."""
+            q = np.where(todo[t])[0]
+            M = np.stack([np.bincount(t[q], w[q] * A[q, k], self.T) for k in range(9)], 1).reshape(-1, 3, 3)
+            r = np.stack([np.bincount(t[q], w[q] * b[q, k], self.T) for k in range(3)], 1)
+            total = np.bincount(t[q], w[q], self.T)
+            good = todo & (np.abs(np.linalg.det(M)) > 1e-12 * np.maximum(total, 1e-9) ** 3)
+            self.X[todo] = np.nan
+            self.X[good] = np.linalg.solve(M[good], r[good][:, :, None])[:, :, 0]
             e, depth = self.residual(o)
-            msum = np.zeros((self.T, 3))
-            np.add.at(msum, t, d)
-            dev = np.arccos(np.clip((d * unit(msum)[t]).sum(1), -1, 1))
-            spread = np.zeros(self.T)
-            np.maximum.at(spread, t, dev)
-            worst = np.zeros(self.T)
-            np.maximum.at(worst, t, np.where(np.isfinite(e), e, 1e9))
-            behind = np.zeros(self.T, bool)
-            np.logical_or.at(behind, t, ~(depth > 0))
-            cnt = np.bincount(t, minlength=self.T)
-            bad = (worst > thr) | behind | (2 * spread < math.radians(min_angle))
-            # a track with three or more views may lose its worst view and try again
-            drop = o[(e > thr) & (e >= worst[t] - 1e-9) & (cnt[t] >= 3) & (2 * spread[t] >= math.radians(min_angle))]
-            self.X[bad] = np.nan
-            if len(drop) == 0:
+            return np.where(np.isfinite(e) & (depth > 0), e, 1e9)
+        count = np.bincount(t, minlength=self.T)
+        todo = count >= 2
+        e = fit(np.ones(len(o)), todo)
+        worst = np.zeros(self.T)
+        np.maximum.at(worst, t, e)
+        hard = todo & (worst > thr) & (count >= 3)         # only these have anything to sort out
+        for _ in range(8 if hard.any() else 0):
+            q = np.where(hard[t])[0]
+            q = q[np.lexsort((e[q], t[q]))]                # the middle error of every track sets how far off is far
+            first = np.r_[0, np.where(np.diff(t[q]))[0] + 1]
+            size = np.diff(np.r_[first, len(q)])
+            middle = np.zeros(self.T)
+            middle[t[q][first]] = e[q][first + (size - 1) // 2]
+            scale = np.clip(1.5 * middle, thr, 1e6)[t]
+            e = fit(1.0 / (1.0 + (e / scale) ** 2) ** 2, hard)
+        for _ in range(rounds):                            # a plain fit to the views that agree
+            fits = e <= thr
+            if not (hard[t] & ~fits).any():
                 break
-            self.ok[drop] = False
+            e = fit(np.where(hard[t], fits, True).astype(float), hard)
+        fits = e <= thr
+        n = np.bincount(t, fits, self.T)
+        msum = np.stack([np.bincount(t, fits * d[:, k], self.T) for k in range(3)], 1)
+        dev = np.where(fits, np.arccos(np.clip((d * unit(msum)[t]).sum(1), -1, 1)), 0.0)
+        spread = np.zeros(self.T)
+        np.maximum.at(spread, t, dev)
+        keep = (n >= 2) & (n >= 0.5 * count) & ((count >= 3) | (n == count)) & (2 * spread >= math.radians(min_angle))
+        self.X[~keep] = np.nan
+        self.ok[o[~fits & keep[t]]] = False
+        self.torn = (count >= 3) & (n < 0.5 * count)
         return int(np.isfinite(self.X[:, 0]).sum())
 
-    def residual(self, o):
+    def part_evenings(self, thr=8.0):
+        """Split the tracks of things that were moved between events (a lectern, plants, chairs).
+
+        The same thing is matched in the pictures of every evening, but it stands still for one evening
+        only. An evening whose views mostly disagree with a track's point gets a track of its own, and
+        comes back when it agrees after all. What is fixed to the building keeps the evenings together.
+        Call it after triangulate(). Returns how many evenings of tracks changed sides.
+        """
+        E = int(self.event.max()) + 1
+        if E < 2:
+            return 0
+        if self.T == self.home_T:
+            self.T = self.home_T * (1 + E)
+            self.X = np.concatenate([self.X, np.full((self.T - self.home_T, 3), np.nan)])
+            self.torn = np.concatenate([self.torn, np.zeros(self.T - self.home_T, bool)])
+        pair, P = self.home * E + self.event[self.ov], self.home_T * E
+        o = np.where(self.vplaced[self.ov])[0]
+        e, depth = self.residual(o, self.home[o])
+        have = np.isfinite(self.X[self.home[o], 0])
+        fits = have & (depth > 0) & (np.nan_to_num(e, nan=1e9) < thr)
+        n, good = np.bincount(pair[o], have, P), np.bincount(pair[o], fits, P)
+        apart = np.zeros(P, bool)
+        apart[pair[self.ot != self.home]] = True
+        want = np.where(n > 0, np.where(apart, good < 0.6 * n, good < 0.5 * n), apart)
+        # no place suits the majority: the evening that saw it most keeps the track, the others leave
+        size = np.bincount(pair[o], self.ot[o] == self.home[o], P).reshape(-1, E)
+        t = np.where(self.torn[:self.home_T])[0]
+        out = np.ones((len(t), E), bool)
+        out[np.arange(len(t)), size[t].argmax(1)] = False
+        want = want.reshape(-1, E)
+        want[t] |= out & (size[t] > 0)
+        if len(self.always):
+            want[self.always] = False
+        want = want.ravel()
+        seen = np.zeros(P, bool)
+        seen[pair] = True
+        changed = int((seen & (want != apart)).sum())
+        if changed:                            # the points are made again by the next triangulate()
+            self.ot = np.where(want[pair], self.home_T + pair, self.home)
+            self.X[self.home_T:] = np.nan
+        return changed
+
+    def residual(self, o, track=None):
         """Reprojection error in pixels and depth for observations o (nan where there is no point)."""
         v = self.ov[o]
-        xc = np.einsum("nij,nj->ni", self.R[v], self.X[self.ot[o]] - self.C[self.st[v]])
+        xc = np.einsum("nij,nj->ni", self.R[v], self.X[self.ot[o] if track is None else track] - self.C[self.st[v]])
         with np.errstate(all="ignore"):
             u = xc[:, :2] / xc[:, 2:3]
             pred = self.f[v, None] * (1 + self.k[v, None] * (u ** 2).sum(1, keepdims=True)) * u
@@ -2155,6 +2273,9 @@ class Solver:
         for thr in (20.0, 10.0, 6.0, 4.0):
             self.ok[:] = True
             self.triangulate(thr=thr)
+            if thr < 20 and self.part_evenings(2 * thr):
+                self.ok[:] = True
+                self.triangulate(thr=thr)
             self.bundle(f_scale=thr / 3, free_k=free_k)
             self.pin()
         self.log("start: %d views at %d stations, %d points" % (
@@ -2174,6 +2295,9 @@ class Solver:
             born[self.vplaced & ~before] = n
             self.ok[:] = True
             self.triangulate(thr=6.0)
+            if self.part_evenings():
+                self.ok[:] = True
+                self.triangulate(thr=6.0)
             self.bundle(f_scale=2.0, max_nfev=15, free_k=free_k)
             self.ok[:] = True
             self.triangulate(thr=4.0)
@@ -2188,6 +2312,22 @@ class Solver:
         self.finish(free_k)
         self.pin()
         self.drop_weak()
+        failed = np.zeros(self.V, bool)
+        for _ in range(3):                     # the finished model takes views that the rough one could not hold
+            before = self.vplaced.copy()
+            if not self.place_views(20, 0.35, views=np.where(~failed)[0]):
+                break
+            self.ok[:] = True
+            self.triangulate(thr=4.0)
+            new = self.vplaced & ~before
+            self.drop_weak()
+            failed |= new & ~self.vplaced
+            if not (self.vplaced & ~before).any():
+                break
+            self.log("the finished model holds %d more views" % (self.vplaced & ~before).sum())
+            self.finish(free_k)
+            self.pin()
+            self.drop_weak()
         return True
 
     def place_views(self, least=15, share=0.25, views=None):
@@ -2332,6 +2472,9 @@ class Solver:
         self.ok[:] = True
         for thr in (4.0, 3.0):
             self.triangulate(thr=thr, rounds=4)
+            if self.part_evenings():
+                self.ok[:] = True
+                self.triangulate(thr=thr, rounds=4)
             self.bundle(free_k=free_k, max_nfev=60, quota=1000)
         self.triangulate(thr=3.0)
 
@@ -2742,6 +2885,39 @@ def join_model(sol, mdl, log=print, least=12, share=0.5):
     return {v: (Rv @ R.T, sc * R @ c + t, f, k, n) for v, (Rv, c, f, k, n) in mdl.items()}
 
 
+def tripods_agree(sol, mdl, log=print):
+    """The views of a COLMAP model to start from, {view: (R, centre, focal)}, or None.
+
+    COLMAP is not told which pictures were taken from one tripod. When it puts most of them together
+    all the same, it has the room right, and its model is worth more than a new start. Narrow views
+    with little parallax it gets wrong, each picture somewhere else along the line of sight. A tripod
+    whose pictures do not agree is left out, and so is a single picture away from the others of its
+    tripod: they are placed later, against the room. When too few agree, the answer is None.
+    """
+    mdl = {v: x for v, x in mdl.items() if not sol.hold[v]}
+    if len(mdl) < 0.5 * (~sol.hold).sum():
+        return None
+    C = np.array([x[1] for x in mdl.values()])
+    size = float(np.median(np.linalg.norm(C - np.median(C, axis=0), axis=1)))
+    poses, good, shared = {}, 0, 0
+    for s in sorted({int(sol.st[v]) for v in mdl}):
+        vs = [v for v in mdl if sol.st[v] == s]
+        c = np.array([mdl[v][1] for v in vs])
+        gap = np.linalg.norm(c[:, None] - c[None], axis=2) < 0.05 * size
+        near = gap[int(np.argmax(gap.sum(1)))]
+        if len(vs) > 1:
+            shared += 1
+            if near.sum() < max(2, 0.5 * len(vs)):
+                continue
+            good += 1
+        poses.update({v: mdl[v][:3] for v, n in zip(vs, near) if n})
+    log("first model: %d views; %d of its %d tripods with several views are in one place" % (len(mdl), good, shared))
+    if good < 3 or good < 0.5 * shared:
+        return None
+    log("start from %d views of it" % len(poses))
+    return poses
+
+
 def solve_from(sol, models, log=print):
     """Finish a solve from COLMAP's first models (or from nothing)."""
     multi = {s for s in range(sol.S) if (sol.st == s).sum() > 1}
@@ -2755,6 +2931,11 @@ def solve_from(sol, models, log=print):
     models = [{v: x for v, x in m.items() if sane(v, x)} for m in models or []]
     if n > sum(len(m) for m in models):
         log("first model: %d views left out, their focal lengths are not what the camera wrote down" % (n - sum(len(m) for m in models)))
+    poses = tripods_agree(sol, models[0], log) if models else None
+    if poses:
+        for v in poses:
+            sol.k[v] = models[0][v][3]
+        return sol.run_from(poses)
     models = [m for m in models if len(single(m)) >= 3]
     if not models or len(single(models[0])) < 5:
         log("own start (no usable first model)")
@@ -3128,6 +3309,24 @@ def floor_coverage(views, place, height, x, y):
     return sees.sum(0).reshape(gx.shape)
 
 
+def binary_model(folder):
+    """Write the binary files of a COLMAP text model beside it, when COLMAP is installed.
+
+    Binary files of an earlier export go first: COLMAP and the trainers read them in preference to the
+    text, so that a new solve would silently keep the old cameras.
+    """
+    for name in ("cameras", "images", "points3D", "frames", "rigs"):
+        try:
+            os.remove(os.path.join(folder, name + ".bin"))
+        except FileNotFoundError:
+            pass
+    try:
+        subprocess.run(["colmap", "model_converter", "--input_path", folder, "--output_path", folder, "--output_type", "BIN"],
+                       capture_output=True)
+    except FileNotFoundError:
+        pass
+
+
 def cmd_export(args):
     import shutil
     d = args.dir
@@ -3268,11 +3467,7 @@ def cmd_export(args):
         for c, tr in tracks.items():
             fp.write("%d %.6f %.6f %.6f %d %d %d %.3f %s\n" % (
                 c + 1, *X[c], *col[c], float(np.mean([e for _, _, e in tr])), " ".join("%d %d" % (a, b) for a, b, _ in tr)))
-    try:
-        subprocess.run(["colmap", "model_converter", "--input_path", sp, "--output_path", sp, "--output_type", "BIN"],
-                       capture_output=True)
-    except FileNotFoundError:
-        pass
+    binary_model(sp)
     # how many places saw each point: two is the least that gives depth, more is better. Frames by hand
     # from one standing place are one place (within half a metre, or 1/20 of the cameras' spread without a scale)
     ids = np.array(list(tracks))
@@ -3418,23 +3613,21 @@ def cmd_check(args):
             sol.k[i] = m["views"][i]["k"]
         start_display(sol, disp, log=lambda *a: None, known=known)
         sol.bundle(free_k=True, max_nfev=60, quota=1000)
-        sol.triangulate(thr=3.0)
-        sol.hold[:] = False
-        for _ in range(3):                     # the first view of a station finds its position, the others use it
-            sol.place_views(20, 0.35, views=np.where(hold)[0])
-        ours = np.where(hold & sol.vplaced)[0]
-        if len(ours):                          # together: the position all held-out views of a station share
-            sol.bundle(fix_model=True, only_views=ours, max_nfev=60)
-            sol.ok[:] = True
-            sol.triangulate(thr=3.0)
-            sol.drop_weak()                    # the same demands as in the solve
     else:
         start = None if args.own_start else colmap_start(d, periods, args.threads, skip=set(np.where(hold)[0]))
         if not solve_from(sol, start, log=lambda *a: None):
             sys.exit("evcam.py: the solve without the held-out views did not start")
         sol.bundle(free_k=True, max_nfev=60)
+    sol.triangulate(thr=3.0)
+    sol.hold[:] = False
+    for _ in range(3):                         # as the solve does it: the first view of a station finds its position, the others use it
+        sol.place_views(20, 0.35, views=np.where(hold)[0])
+    ours = np.where(hold & sol.vplaced)[0]
+    if len(ours):                              # together: the position all held-out views of a station share
+        sol.bundle(fix_model=True, only_views=ours, max_nfev=60)
+        sol.ok[:] = True
         sol.triangulate(thr=3.0)
-        sol.register(hold)
+        sol.drop_weak()                        # the same demands as in the solve
     # bring the hold-out model into the frame of the full model, using the points both have
     Xf = z["X"]
     both = np.isfinite(Xf[:, 0]) & np.isfinite(sol.X[:, 0])
