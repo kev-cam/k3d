@@ -8,6 +8,7 @@
                     [--before MIN] [--after MIN]
   evstills.py flash VIDEO [VIDEO ...] --only ORG/EVENT  (plus the arguments of match)
   evstills.py page --only ORG/EVENT --slides SLIDES [--previews DIR]  (plus the arguments of match)
+  evstills.py develop EVENT.json [EVENT.json ...] -o DIR [--size PIXELS] [--only-files GLOB ...] [--jobs N]
 
 index   Read the capture data of every still, clip and sound file below each TREE into
         INDEX.jsonl (one line per file): capture time, camera body, lens, focal length,
@@ -45,6 +46,15 @@ page    Look in each of the event's stills for a page of the slides (SLIDES is t
         given --slides. Needs OpenCV.
         A raw still is looked at through a JPEG copy of the same exposure, or through the JPEG
         that the camera put inside the raw file (taken out into --previews DIR).
+develop Turn the stills of an event (EVENT.json as written by match) into pictures for the 3D rebuild, always
+        from the raw file when there is one: the JPEG beside it is a preview with 8 bits, the raw has 12 to 14,
+        which is what holds the dark half of a room next to a lit display. Writes, for each still, DIR/<name>.tif
+        (16 bits, sRGB curve, full size or --size, upright, nothing brightened,
+        sharpened or cleaned of noise) and DIR/<name>.view.jpg
+        (8 bits, shadows lifted, for looking and for matching), and DIR/photos.json with where each came from,
+        its size, focal length in pixels, exposure and time. All raw stills of one run get ONE white
+        balance, the middle of what the camera chose, so that a wall keeps its colour from photo to photo.
+        A still without a raw file is taken from its JPEG and says so. Needs rawpy and OpenCV.
 
 Camera clocks. Each recording carries the clock of the camera that made it. Each body that
 took stills is compared with those clocks, and the result says how:
@@ -64,7 +74,7 @@ when --timelines has <ORG>__<EVENT>.json (as written by evsync.py scan). With a 
 recordings are also compared with each other: `reference_clock` names the one the event is
 read on, and each recording's `clock_ahead_s` says how far its own clock is from that one.
 
-Needs Python 3, exiftool and ffmpeg; numpy for flash; OpenCV (cv2) for page.
+Needs Python 3, exiftool and ffmpeg; numpy for flash; OpenCV (cv2) for page; rawpy and OpenCV for develop.
 """
 import argparse, calendar, contextlib, datetime, fnmatch, hashlib, json, math, os, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter, defaultdict
@@ -308,9 +318,7 @@ def walk(tree, exclude, parts=()):
     for part in parts or [""]:
         flat = part == "." or part.endswith("/.")
         for d, dirs, files in os.walk(os.path.normpath(os.path.join(tree, part))):
-            if flat:
-                dirs[:] = []
-            dirs.sort()
+            dirs[:] = [] if flat else sorted(x for x in dirs if x.lower() != "k3d")      # k3d: this project's own results
             for f in sorted(files):
                 if os.path.splitext(f)[1].lower() in STILL | CLIP | SOUND:
                     path = os.path.join(d, f)
@@ -1287,6 +1295,172 @@ def cmd_flash(a):
     run_match(a)
 
 
+RAW = {".cr2", ".cr3", ".crw", ".nef", ".arw", ".dng", ".orf", ".rw2", ".raf", ".pef"}
+
+
+def sources(s):
+    """A still's files, the raw ones first."""
+    files = [s["file"]] + [c for c in s.get("copies") or [] if c != s["file"]]
+    return sorted(files, key=lambda f: os.path.splitext(f)[1].lower() not in RAW)
+
+
+def lifted(img16):
+    """An 8-bit view of a 16-bit picture with its shadows lifted, judged by its darker third: a lit display must not decide it."""
+    import numpy as np
+    x = img16.astype(np.float32) / 65535
+    low = float(np.percentile(x[::8, ::8].max(axis=2), 30))
+    g = min(1.0, max(0.4, math.log(0.3) / math.log(min(max(low, 1e-4), 0.99))))
+    return (np.power(x, g) * 255 + 0.5).astype(np.uint8)
+
+
+def light(img16):
+    """The linear light (0 to 1) of a picture with the sRGB curve."""
+    import numpy as np
+    x = img16.astype(np.float32) / 65535
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+def srgb16(x):
+    """Linear light to 16 bits with the sRGB curve."""
+    import numpy as np
+    x = np.clip(x, 0, 1)
+    return (np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(np.maximum(x, 1e-9), 1 / 2.4) - 0.055) * 65535 + 0.5).astype(np.uint16)
+
+
+def shrunk(x, size):
+    """Linear light averaged down so that the longer side is `size` (0: as it is)."""
+    import cv2
+    h, w = x.shape[:2]
+    if not size or max(h, w) <= size:
+        return x
+    k = size / max(h, w)
+    return cv2.resize(x, (round(w * k), round(h * k)), interpolation=cv2.INTER_AREA)
+
+
+def raw_light(r, wb, rawpy, under=512):
+    """The linear sRGB light of an open raw file, 1 = the sensor's white. Values below black are kept.
+
+    In the dark, noise swings to both sides of black. A raw reader cuts the lower half off and then multiplies red and
+    blue by their gains, which leaves a purple cast that no averaging removes. So the reader is told a black `under`
+    levels too low, and the surplus is taken off here, where numbers may be negative. The file written in the end cannot
+    hold them, so this helps only as far as --size averages: at full size the darkest parts keep some of the cast.
+    """
+    import numpy as np
+    blacks = [int(b) for b in r.black_level_per_channel]
+    base = min(blacks)
+    under = min(under, base)
+    gain = np.array(wb if wb else r.camera_whitebalance[:3], float)
+    gain = gain / gain[gain > 0].min()                               # as the reader scales them: the smallest is 1
+    span = int(r.white_level) - base
+    x = r.postprocess(output_bps=16, no_auto_bright=True, adjust_maximum_thr=0.0, gamma=(1, 1), highlight_mode=rawpy.HighlightMode.Clip,
+                      output_color=rawpy.ColorSpace.raw, user_wb=[gain[0], gain[1], gain[2], gain[1]],
+                      user_black=base - under, user_cblack=[b - base for b in blacks])       # user_sat would change the scale
+    full = (x == 65535)
+    x = (x.astype(np.float32) * ((span + under) / 65535) - (under * gain).astype(np.float32)) / span
+    x[full] = 1.0
+    # camera colours to sRGB, each row scaled so that grey stays grey
+    srgb_xyz = np.array([[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750], [0.0193339, 0.1191920, 0.9503041]])
+    cam = np.array(r.rgb_xyz_matrix, float)[:3] @ srgb_xyz
+    if abs(np.linalg.det(cam)) < 1e-6:                               # a camera the reader does not know
+        return x
+    return x @ np.linalg.inv(cam / cam.sum(axis=1, keepdims=True)).T.astype(np.float32)
+
+
+def cmd_develop(a):
+    import numpy as np
+    try:
+        import cv2, rawpy
+    except ImportError as e:
+        sys.exit(f"evstills: develop needs rawpy and OpenCV ({e}); use a Python that has them, for example /opt/k3d/venv/bin/python")
+    todo, names, lost = [], {}, []
+    for path in a.events:
+        with open(path, encoding="utf-8") as f:
+            j = json.load(f)
+        for s in j.get("stills") or []:
+            files = [f for f in sources(s) if os.path.isfile(f)]
+            if a.only_files and not any(fnmatch.fnmatch(os.path.basename(f), g) for f in files for g in a.only_files):
+                continue
+            if not files:
+                lost.append(s["file"])
+                continue
+            n = os.path.splitext(os.path.basename(files[0]))[0]
+            if names.setdefault(n, files[0]) != files[0]:            # two cameras may use one name
+                n = f"{n}-{hashlib.sha1(files[0].encode()).hexdigest()[:6]}"
+                names[n] = files[0]
+            if not any(t[0] == n for t in todo):
+                todo.append((n, files[0], j.get("event"), s))
+    if not todo:
+        sys.exit("evstills: no still to develop" + (f"; {len(lost)} are listed but not there, e.g. {lost[0]}" if lost else ""))
+    os.makedirs(a.output, exist_ok=True)
+    raws = [t for t in todo if os.path.splitext(t[1])[1].lower() in RAW]
+
+    def chosen(t):
+        try:
+            with rawpy.imread(t[1]) as r:
+                w = np.array(r.camera_whitebalance[:3], float)
+        except rawpy.LibRawError:                                    # reported when its turn comes
+            return None
+        return w / w[1] if w[1] > 0 and (w > 0).all() else None
+    with ThreadPoolExecutor(a.jobs) as ex:
+        wbs = [w for w in ex.map(chosen, raws) if w is not None]
+    wb = [float(v) for v in np.median(wbs, axis=0)] if wbs else None
+
+    def one(t):
+        n, src, event, s = t
+        raw = os.path.splitext(src)[1].lower() in RAW
+        row = {"name": n, "file": n + ".tif", "view": n + ".view.jpg", "source": src, "event": event, "raw": raw}
+        if raw:
+            with rawpy.imread(src) as r:
+                row["levels"] = int(r.white_level) - int(min(r.black_level_per_channel))
+                img = srgb16(shrunk(raw_light(r, wb, rawpy), a.size))[:, :, ::-1]
+        else:
+            img = cv2.imread(src, cv2.IMREAD_COLOR)                  # turned upright by its orientation tag
+            if img is None:
+                raise ValueError("cannot be read")
+            row["levels"] = 255
+            img = img.astype(np.uint16) * 257
+            if a.size and max(img.shape[:2]) > a.size:
+                img = srgb16(shrunk(light(img), a.size))
+        h, w = img.shape[:2]
+        row.update(width=w, height=h)
+        if s.get("focal35_mm"):                                      # 35 mm equivalent: by the picture's diagonal
+            row["focal_px"] = round(s["focal35_mm"] / math.hypot(36, 24) * math.hypot(w, h), 1)
+        if s.get("fnumber") and s.get("exposure_s") and s.get("iso"):     # the light that gives middle grey, in stops at ISO 100
+            row["ev100"] = round(math.log2(s["fnumber"] ** 2 / s["exposure_s"]) - math.log2(s["iso"] / 100), 2)
+        for k in ("body", "lens", "focal_mm", "flash", "time", "pm_s", "t_event"):
+            if s.get(k) is not None:
+                row[k] = s[k]
+        # written beside and renamed, so a picture that is there is whole
+        ok, tif = cv2.imencode(".tif", img, [cv2.IMWRITE_TIFF_COMPRESSION, 5])
+        ok2, jpg = cv2.imencode(".jpg", lifted(img), [cv2.IMWRITE_JPEG_QUALITY, 93])
+        for name, data, good in ((row["file"], tif, ok), (row["view"], jpg, ok2)):
+            if not good:
+                raise ValueError("cannot be written")
+            part = os.path.join(a.output, name + ".part")
+            data.tofile(part)
+            os.replace(part, os.path.join(a.output, name))
+        return row
+
+    def safe(t):
+        try:
+            return one(t)
+        except Exception as e:                                       # one bad file does not stop the rest
+            return {"name": t[0], "source": t[1], "error": str(e) or type(e).__name__}
+    with ThreadPoolExecutor(a.jobs) as ex:
+        rows = list(ex.map(safe, todo))
+    bad = [r for r in rows if "error" in r]
+    out = {"version": 1, "white_balance": wb, "curve": "sRGB", "photos": [r for r in rows if "error" not in r], "failed": bad, "not_there": lost}
+    with open(os.path.join(a.output, "photos.json"), "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=1)
+    good = out["photos"]
+    print(f"{len(good)} stills developed into {a.output}: {sum(r['raw'] for r in good)} from raw, {sum(not r['raw'] for r in good)} from a JPEG"
+          + (f"; {len(lost)} listed but not there" if lost else ""))
+    for r in bad:
+        print(f"  failed: {r['source']}: {r['error']}")
+    if bad:
+        sys.exit(1)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__.split("\n\n", 1)[1])
@@ -1319,6 +1493,14 @@ def main():
         s.add_argument("--before", type=float, default=60, help="minutes before the first recording that still count (60)")
         s.add_argument("--after", type=float, default=60, help="minutes after the last recording that still count (60)")
         s.set_defaults(fn=fn)
+    s = sub.add_parser("develop")
+    s.add_argument("events", nargs="+", metavar="EVENT.json", help="results of match")
+    s.add_argument("-o", "--output", required=True)
+    s.add_argument("--only-files", action="append", default=[], help="only stills with a file of this name (a pattern; may be repeated)")
+    s.add_argument("--size", type=int, default=0, help="longer side of the result in pixels (0: full size); light is averaged before "
+                                                       "anything below black is cut off, so shadows keep their colour")
+    s.add_argument("--jobs", type=int, default=4, help="photographs at a time (4; each takes about 1 GB)")
+    s.set_defaults(fn=cmd_develop)
     a = ap.parse_args()
     a.fn(a)
 

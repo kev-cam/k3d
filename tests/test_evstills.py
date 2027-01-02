@@ -159,6 +159,8 @@ def main():
         still(os.path.join(photos, "2021", f"C_000{k + 1}.JPG"), n / FPS + C_AHEAD, False, "TestCo Gamma", True, "5550001")
     with open(os.path.join(tmp, "tl", "Club__2021-03-04.json"), "w") as f:
         json.dump({"cameras": [{"file": rec, "sync": {"ok": True, "rate": 1.0, "offset": 100.0}}]}, f)
+    os.makedirs(os.path.join(photos, "2021", "k3d"))            # this project's own results: no photographs of the event
+    shutil.copy(os.path.join(photos, "2021", "A_0001.JPG"), os.path.join(photos, "2021", "k3d", "A_0001.JPG"))
     index = os.path.join(out, "index.jsonl")
     common = ["--index", index, "--events", events, "-o", out, "--timelines", os.path.join(tmp, "tl")]
     ev_json = os.path.join(out, "Club__2021-03-04.json")
@@ -166,6 +168,7 @@ def main():
     # 1. the index
     check("index runs", run("index", photos, events, "--index", index).returncode == 0)
     idx = {os.path.basename(json.loads(l)["path"]): json.loads(l) for l in open(index)}
+    check("index: a folder named k3d is left alone", len(idx) == 19 and not any("/k3d/" in r["path"] for r in idx.values()), str(len(idx)))
     r = idx.get("A_0002.JPG", {})
     want = dict(kind="still", body="TestCo Alpha 7 #1234", lens="TL 24-70mm f/2.8", focal_mm=50.0, fnumber=4.0,
                 exposure_s=0.008, iso=800.0, width=640.0, height=426.0, orientation=6.0, flash=True, subsec=True,

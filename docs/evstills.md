@@ -22,4 +22,8 @@ the flash pairing worked at one event of five: eight flashes timed 80 stills to 
 two clocks were nine minutes apart (confirmed on eight later stills that the pairing did not use).
 At the others the flashes seen were other people's, or the camera could not see the flash. `page`
 found a page in one real still, which gave a list of possible stretches, not a moment.
-Test: `python3 tests/test_evstills.py` (the page part needs a Python with OpenCV).
+`evstills.py develop EVENT.json -o DIR` turns an event's stills into 16-bit pictures for the 3D rebuild, from the raw
+file whenever there is one. All photos of a run get one white balance and one brightness scale, so a wall looks the same
+in each. Nothing is smoothed, so they are noisier than the camera's own JPEGs. With `--size` the light is averaged before
+anything below black is cut off; at full size the darkest parts keep a slight purple cast.
+Tests: `python3 tests/test_evstills.py` (the page part needs a Python with OpenCV) and `python3 tests/test_evstills_develop.py` (needs rawpy and OpenCV).
